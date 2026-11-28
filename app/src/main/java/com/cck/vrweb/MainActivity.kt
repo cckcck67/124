@@ -1238,7 +1238,7 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
             it.onMapError = { code -> handler.post { showMapError(code) } }
-            it.onRendererGone = { url -> handler.post { onWebCrashed(url) } }
+            it.onRendererGone = { url, crashed -> handler.post { onWebCrashed(url, crashed) } }
             it.onUrlChanged = { url -> checkYouTubeVr(url) }
             it.onFullscreen = { on -> onWebFullscreen(on) }
             it.show()
@@ -1269,11 +1269,17 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** 網頁被系統關掉(記憶體不足):重建網頁回到原本的網址,App 不閃退 */
     private var lastCrashAt = 0L
-    private fun onWebCrashed(url: String?) {
+    private fun onWebCrashed(url: String?, crashed: Boolean) {
         val now = SystemClock.uptimeMillis()
         val again = now - lastCrashAt < 60_000
         lastCrashAt = now
-        logEvent("網頁被系統關掉(記憶體不足)", "網址:" + (url ?: ""))
+        // 記下當時手機剩多少記憶體,分辨是真的不夠還是網頁自己當掉
+        val mem = try {
+            val mi = android.app.ActivityManager.MemoryInfo()
+            (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+            "手機剩餘記憶體:${mi.availMem / 1048576}MB / ${mi.totalMem / 1048576}MB${if (mi.lowMemory) "(偏低)" else ""}"
+        } catch (e: Throwable) { "" }
+        logEvent(if (crashed) "網頁自己當掉" else "網頁被系統關掉(記憶體不足)", "網址:" + (url ?: "") + "\n" + mem)
         if (vrMode) setVr(false)
         // 一分鐘內又被關掉:先停在空白頁,避免一直重開
         recreateWeb(if (again) "about:blank" else (url ?: "about:blank"), -1.0)
@@ -1340,8 +1346,9 @@ class MainActivity : Activity(), SensorEventListener {
     /** 網頁回報的影片位置(y 向下)→ 渲染用的 [x, y, 寬, 高](y 向上);找不到影片 = 整頁 */
     private fun toCrop(r: FloatArray?): FloatArray {
         if (r == null) return floatArrayOf(0f, 0f, 1f, 1f)
-        val x = r[0].coerceIn(0f, 1f)
-        val y = r[1].coerceIn(0f, 1f)
+        // 影片捲到畫面邊緣(或外面)時位置會接近 1,要留至少 0.05 的寬高,否則範圍不成立而閃退
+        val x = r[0].coerceIn(0f, 0.95f)
+        val y = r[1].coerceIn(0f, 0.95f)
         val w = r[2].coerceIn(0.05f, 1f - x)
         val h = r[3].coerceIn(0.05f, 1f - y)
         return floatArrayOf(x, 1f - y - h, w, h)

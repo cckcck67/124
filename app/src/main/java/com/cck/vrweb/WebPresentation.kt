@@ -81,8 +81,8 @@ class WebPresentation(
     var onAppCommand: (String) -> Unit = {}
     /** Google 地圖回報的錯誤代碼(例如 BillingNotEnabledMapError),每種只通知一次 */
     var onMapError: (String) -> Unit = {}
-    /** 網頁的繪製程序被系統關掉(多半是記憶體不足);參數 = 最後的網址 */
-    var onRendererGone: (String?) -> Unit = {}
+    /** 網頁的繪製程序結束了;參數 = 最後的網址、是否是網頁自己當掉(false = 被系統關掉,多半是記憶體不足) */
+    var onRendererGone: (String?, Boolean) -> Unit = { _, _ -> }
     private var lastUrl: String? = null
     private val mapErrorsSeen = HashSet<String>()
 
@@ -151,6 +151,8 @@ class WebPresentation(
         root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
 
         webView = WebView(context)
+        // 網頁畫在虛擬螢幕上,系統可能以為它「看不見」而優先關掉;要求一律當成重要程序
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         with(webView.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -199,7 +201,7 @@ class WebPresentation(
 
             // 網頁用掉太多記憶體被系統關掉時,回傳 true 讓 App 不要跟著閃退,改由 App 重建網頁
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                onRendererGone(lastUrl)
+                onRendererGone(lastUrl, detail.didCrash())
                 return true
             }
 
