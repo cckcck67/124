@@ -42,7 +42,8 @@ class VrRenderer(
         fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360
 
         const val HUD = 256          // 倒數數字點陣圖大小
-        private const val HUD_H = 0.3f   // 倒數數字高度(佔面板層高度比例)
+        private const val HUD_H = 0.18f  // 倒數數字高度(佔面板層高度比例)
+        private val SCREEN_W = Math.toRadians(120.0).toFloat()  // 電影院螢幕寬度(弧長,半徑 1 時 = 120 度)
 
         // 影片用:可沿垂直軸翻轉(透視),uTilt > 0 時畫面右半往後倒
         private const val VIDEO_VS = """
@@ -622,8 +623,9 @@ class VrRenderer(
             }
             // 控制面板與游標不放大、不移動,確保完整看得到;
             // 面板距離:左眼往右、右眼往左移 = 面板看起來較近
-            // 只有紅點(沒有面板)時放在和網頁同一個距離,才會「貼」在網頁上
-            val ocx = cx - side * (if (showPanel) panelDepth else 0f) * eyeW
+            // 只有紅點(沒有面板)時放在和網頁同一個距離,才會「貼」在網頁上;
+            // 置中倒數和面板用同一個距離(面板看起來不會雙影,倒數也就不會)
+            val ocx = cx - side * (if (showPanel || showHud) panelDepth else 0f) * eyeW
             GLES20.glViewport((ocx - r[2] / 2f).toInt(), (cy - r[3] / 2f).toInt(), r[2].toInt(), r[3].toInt())
             drawOverlay()
         }
@@ -693,9 +695,12 @@ class VrRenderer(
         val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
         GLES20.glUniform2f(p.uTan, tx, tx / aspect)
         GLES20.glUniform4f(p.uSrc, sx, sy, ox, oy)
-        val arc = Math.toRadians(curve.toDouble()).toFloat()
+        // 曲面弧度只改彎曲程度:螢幕寬度(弧長 SCREEN_W)和到螢幕中央的距離固定,
+        // 弧度越大 = 圓的半徑越小、兩邊越往自己包;以半徑為 1 換算給著色器
+        val arc = Math.toRadians(curve.toDouble()).toFloat().coerceAtLeast(0.02f)
+        val radius = SCREEN_W / arc
         val videoAspect = (sx * srcW) / (sy * srcH).coerceAtLeast(1e-6f)
-        val h = arc / videoAspect.coerceAtLeast(0.1f)
+        val h = SCREEN_W / videoAspect.coerceAtLeast(0.1f) / radius
         // 邊緣拉伸:螢幕往兩邊加寬(最多 330 度),中間的比例不變
         val e = edge.coerceIn(0f, 0.45f)
         val arcEff = (arc * (1f + e)).coerceAtMost(Math.toRadians(330.0).toFloat())
@@ -704,9 +709,10 @@ class VrRenderer(
         GLES20.glUniform1f(p.uDome, dome.coerceIn(0f, 1f))
         GLES20.glUniform1f(p.uH, h)
         GLES20.glUniform1f(p.uLift, lift * h)
-        // 畫面大小 = 和螢幕的距離:1.4 倍站在圓心,越大越靠近(螢幕越大、上下黑邊越少、要轉頭才看得到兩端)
+        // 曲面大小 = 和螢幕中央的距離:越大越靠近(螢幕越大、要轉頭才看得到兩端)
         val dist = (1.4f / curveSize).coerceIn(0.3f, 1.8f)
-        GLES20.glUniform1f(p.uZo, 1f - dist)
+        // 站的位置要在圓裡面(弧度很大又站很遠時,最遠只退到靠近圓的邊)
+        GLES20.glUniform1f(p.uZo, (1f - dist / radius).coerceAtLeast(-0.9f))
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

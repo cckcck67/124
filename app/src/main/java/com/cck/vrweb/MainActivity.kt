@@ -815,12 +815,18 @@ class MainActivity : Activity(), SensorEventListener {
         val format: String, val def: (Int) -> Float, val apply: (Float) -> Unit
     )
 
+    // 鏡片校正(桶形):依 VR 盒子的鏡片調整,所有模式共用一個值(存在 "k")
+    private val lensSetting by lazy {
+        Setting("lens", "鏡片校正", 0.05f, 0f, 0.6f, "%.2f", { prefs.getFloat("k", 0.15f) }) { renderer.distortion = it; redraw() }
+    }
+
     private val flatSettings by lazy { listOf(
         Setting("zoom", "畫面大小", 0.05f, 1f, 2.5f, "%.2f倍", { prefs.getFloat("zoom", 1.4f) }) { renderer.zoom = it },
         Setting("lift", "畫面高低", 0.01f, -0.3f, 0.3f, "%+.2f", { prefs.getFloat("lift", 0.05f) }) { renderer.lift = it },
         Setting("ipd", "左右間距", 0.005f, -0.3f, 0.1f, "%+.3f", { prefs.getFloat("ipd2", defaultIpd()) }) { renderer.ipd = it },
         Setting("gap", "中間空隙", 0.005f, 0f, 0.2f, "%.3f", { prefs.getFloat("gapFlat", 0.1f) }) { renderer.gap = it },
         Setting("depth", "面板距離", 0.005f, -0.1f, 0.1f, "%+.3f", { prefs.getFloat("panelDepth", 0f) }) { renderer.panelDepth = it },
+        lensSetting,
     ) }
 
     // 曲面巨幕的設定(電影院;左右3D 也放在一般設定下面)
@@ -843,6 +849,7 @@ class MainActivity : Activity(), SensorEventListener {
         Setting("ipd", "左右間距", 0.005f, -0.3f, 0.1f, "%+.3f", { prefs.getFloat("ipd2", defaultIpd()) }) { renderer.ipd = it },
         Setting("gap", "中間空隙", 0.005f, 0f, 0.2f, "%.3f", { prefs.getFloat("gapSphere", 0.03f) }) { renderer.gap = it },
         Setting("depth", "面板距離", 0.005f, -0.1f, 0.1f, "%+.3f", { prefs.getFloat("panelDepth", 0f) }) { renderer.panelDepth = it },
+        lensSetting,
     ) }
 
     // 播放速度(所有模式共用,不存)
@@ -891,7 +898,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun currentSettings() = if (screen == SCREEN_FLIGHT) flightSettings else modeSettings(renderer.mode)
 
     private fun prefKey(st: Setting) =
-        if (screen == SCREEN_FLIGHT) "fly_${st.key}" else "m${renderer.mode}_${st.key}"
+        if (st.key == "lens") "k"   // 鏡片是盒子的特性,不分模式
+        else if (screen == SCREEN_FLIGHT) "fly_${st.key}" else "m${renderer.mode}_${st.key}"
 
     private fun settingValue(st: Setting) = prefs.getFloat(prefKey(st), st.def(renderer.mode))
 
