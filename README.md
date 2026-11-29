@@ -145,3 +145,7 @@ GitHub Actions 每次 push 都會自動編譯,並把 APK 與 version.json 發佈
 - 點訊息就能改;長按送出鍵 = 用對方身分送出
 
 完整說明、批次新增的寫法、程式架構與版本紀錄:**[docs/chat.md](docs/chat.md)**
+
+## LINE 群組點餐機器人(`line-order-bot/`)
+群組裡照平常打字點餐(`707牛肉麵湯不用多`、`507 打拋豬肉飯`),自動記進 Google 試算表,打「統計」回今日總量。
+用 Google Apps Script + 試算表,不用租伺服器。安裝步驟與用法:**[line-order-bot/README.md](line-order-bot/README.md)**
