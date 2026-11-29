@@ -42,6 +42,8 @@ class VrRenderer(
         fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360
 
         const val HUD = 256          // 倒數數字點陣圖大小
+        private const val DEPTH_W = 320   // 深度分析:整個左右3D 畫面縮成 320×90(單眼 160×90)
+        private const val DEPTH_H = 90
         private const val HUD_H = 0.18f  // 倒數數字高度(佔面板層高度比例)
         private val SCREEN_W = Math.toRadians(120.0).toFloat()  // 電影院螢幕寬度(弧長,半徑 1 時 = 120 度)
 
@@ -259,7 +261,14 @@ class VrRenderer(
     // VR 檢測:畫檢測圖(CalibArt)取代網頁;calibFrame = 用平面模式的畫面大小 / 高低(量畫面大小用)
     @Volatile var calib = false
     @Volatile var calibFrame = false
-    @Volatile var calibLine = false   // 畫面正中間的白線(把手機放正用,不受間距 / 空隙影響)
+    @Volatile var calibLine = false
+    // 依影片自動調整(MainActivity 慢慢改,避免畫面跳動):
+    // autoZoom = 平面 2D 畫面大小的倍率(依影片比例);autoIpd = 左右3D 額外的左右間距(依影片深度)
+    @Volatile var autoZoom = 1f
+    @Volatile var autoIpd = 0f
+    @Volatile var depthRequest = false
+    /** 深度分析結果(在繪圖執行緒呼叫):左右3D 要加多少左右間距,最遠的景物才會剛好在無限遠;NaN = 看不出來 */
+    @Volatile var onDepth: (Float) -> Unit = {}   // 畫面正中間的白線(把手機放正用,不受間距 / 空隙影響)
     @Volatile var showCursor = false
     @Volatile var showPanel = false
     @Volatile var cursorX = 0.5f    // 0~1,原始畫面座標
@@ -340,6 +349,11 @@ class VrRenderer(
     private var mipW = 0
     private var mipH = 0
     private var mipFresh = false   // 複製材質已有目前畫面
+
+    // 左右3D 深度分析用的小畫面
+    private var depthFbo = 0
+    private var depthTex = 0
+    private val depthBuf: ByteBuffer = ByteBuffer.allocateDirect(DEPTH_W * DEPTH_H * 4).order(ByteOrder.nativeOrder())
 
     // 疊加層(游標 + 控制面板)
     private var overlay = 0
@@ -445,6 +459,7 @@ class VrRenderer(
         mipW = 0
         mipH = 0
         mipFresh = false
+        depthFbo = 0
 
         overlay = buildProgram(VS, OVERLAY_FS)
         oPos = GLES20.glGetAttribLocation(overlay, "aPos")
@@ -627,6 +642,10 @@ class VrRenderer(
         val halfGap = (gap * viewW / 2f).toInt().coerceIn(0, eyeW / 2)
         // 平面 2D 模式看整頁;其他模式只取網頁中的影片區域
         val c = toTexture(if (m == MODE_2D) floatArrayOf(0f, 0f, 1f, 1f) else crop)
+        if (depthRequest && m == MODE_SBS && !calib) {
+            depthRequest = false
+            analyzeDepth(c)
+        }
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         for (eye in 0..1) {
             val r = fitRect(eyeW.toFloat(), viewH.toFloat())
@@ -634,7 +653,8 @@ class VrRenderer(
             lastViewH = viewH
             val side = if (eye == 0) -1f else 1f
             // ipd < 0:兩眼畫面往中間靠;ipd > 0:往外拉開
-            val shift = ipd * eyeW * side
+            val extra = if (m == MODE_SBS && !isCurved()) autoIpd else 0f
+            val shift = (ipd + extra) * eyeW * side
             val cx = eye * eyeW + eyeW / 2f + shift
             val cy = viewH / 2f
             // 中間空隙:左眼裁掉右緣、右眼裁掉左緣
@@ -677,7 +697,7 @@ class VrRenderer(
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
                 drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH)
             } else {
-                val z = zoom
+                val z = zoom * (if (m == MODE_2D) autoZoom else 1f)
                 val vy = cy + lift * viewH
                 val px = if (m == MODE_2D) panX * r[2] * z else 0f
                 GLES20.glViewport(
@@ -741,7 +761,7 @@ class VrRenderer(
      * 網頁畫面有放大(zoom)與往上移(lift),紅點不放大不移動,所以要換算。
      */
     fun pageAt(cx: Float, cy: Float): FloatArray {
-        val z = zoom.coerceAtLeast(0.1f)
+        val z = (zoom * autoZoom).coerceAtLeast(0.1f)
         val liftN = lift * lastViewH / lastRectH.coerceAtLeast(1f)
         return floatArrayOf(0.5f + panX + (cx - 0.5f) / z, 0.5f + (cy - 0.5f + liftN) / z)
     }
@@ -780,6 +800,56 @@ class VrRenderer(
         GLES20.glUniform1f(p.uZo, (1f - dist / radius).coerceAtLeast(-0.9f))
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    /**
+     * 平面 2D:影片內容佔網頁的 cw × ch(比例)時,畫面大小要乘幾倍。
+     * 檢測量到的「畫面大小」= 16:9 畫面四個角剛好看得到 → 看得到的範圍當成圓(鏡片視野),
+     * 影片對角線和它一樣長;寬銀幕會更寬、直式影片會更高,但不超出單眼畫面、也不比原本小。
+     */
+    fun fitZoomFactor(cw: Float, ch: Float): Float {
+        if (cw <= 0.01f || ch <= 0.01f) return 1f
+        val eyeW = viewW / 2f
+        val r = fitRect(eyeW, viewH.toFloat())
+        val wp = r[2]; val hp = r[3]
+        val z0 = zoom
+        var z = z0 * kotlin.math.hypot(wp, hp) / kotlin.math.hypot(cw * wp, ch * hp)
+        z = minOf(z, eyeW / (cw * wp), viewH / (ch * hp))
+        return (maxOf(z, z0) / z0).coerceIn(1f, 3f)
+    }
+
+    /** 把左右3D 畫面縮小讀回來,算出最遠景物的視差,換算成要加的左右間距 */
+    private fun analyzeDepth(c: FloatArray) {
+        if (depthFbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0); depthTex = ids[0]
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depthTex)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, DEPTH_W, DEPTH_H, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glGenFramebuffers(1, ids, 0); depthFbo = ids[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, depthFbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, depthTex, 0)
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            if (!ok) { onDepth(Float.NaN); return }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, depthFbo)
+        GLES20.glViewport(0, 0, DEPTH_W, DEPTH_H)
+        drawVideo(0f, 0f, c[2], c[3], c[0], c[1])
+        depthBuf.position(0)
+        GLES20.glReadPixels(0, 0, DEPTH_W, DEPTH_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, depthBuf)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        val d = StereoDepth.farDisparity(depthBuf, DEPTH_W, DEPTH_H)
+        if (d.isNaN()) { onDepth(Float.NaN); return }
+        // 視差(佔單眼影片寬度)→ 螢幕上的像素 → 左右間距(佔單眼寬度,兩眼各移一半)
+        val eyeW = viewW / 2f
+        val imgW = fitRect(eyeW, viewH.toFloat())[2] * zoom
+        onDepth((-d * imgW / (2f * eyeW)).coerceIn(-0.05f, 0.05f))
     }
 
     private fun drawCalib(eye: Int) {

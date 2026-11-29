@@ -208,6 +208,7 @@ class MainActivity : Activity(), SensorEventListener {
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         }
         renderer.onDirty = { redraw() }
+        renderer.onDepth = { d -> handler.post { if (!d.isNaN()) autoIpdTarget = d } }
         setMode(prefs.getInt("mode", VrRenderer.MODE_2D).coerceIn(0, VrMenu.MODE_NAMES.size - 1))
 
         buildUi()
@@ -446,6 +447,11 @@ class MainActivity : Activity(), SensorEventListener {
             })
             addRow(settingRow("VR 檢測(左右間距、鏡片、空隙、畫面大小):" +
                     if (prefs.getBoolean("calibrated", false)) "已完成,可重新檢測" else "尚未檢測") { startCalibration() })
+            addRow(settingRow("依影片自動調整(2D 畫面大小、左右3D 深度):" +
+                    if (prefs.getBoolean("autoAdjust", true)) "開" else "關") {
+                prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
+                showSettings()
+            })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
             addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
@@ -913,6 +919,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** 切換模式:套用這個模式自己存的設定 */
     private fun setMode(m: Int) {
+        if (m != renderer.mode) resetAuto()
         renderer.mode = m
         menu.mode = m
         prefs.edit().putInt("mode", m).apply()
@@ -1332,6 +1339,7 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
+                if (vrMode && !calibrating) autoAdjust(p)
                 if (renderer.vrMode && renderer.mode != VrRenderer.MODE_2D) {
                     // 找出影片在網頁中的位置,VR 畫面只取影片本身
                     // YouTube 環顧:取整個播放器(畫面由 YouTube 自己轉好)
@@ -1382,6 +1390,7 @@ class MainActivity : Activity(), SensorEventListener {
             return
         }
         pendingVr = false
+        resetAuto()
         if (!on) { stopWebCursor(); resumeAfterCenter = false }
         if (!on && calibrating) {   // 檢測中離開 VR(不是按完成):當成取消
             calibrating = false
@@ -2257,6 +2266,49 @@ class MainActivity : Activity(), SensorEventListener {
         redraw()
     }
 
+    // ---------------- 依影片自動調整 ----------------
+    // 用 VR 檢測存下來的數值當基準:2D 依影片比例放大(寬銀幕、直式影片用滿看得到的範圍),
+    // 左右3D 分析左右兩半的畫面,讓最遠的景物剛好在無限遠(眼睛不用往外分開,前面的東西浮出來)。
+    // 都是慢慢變,不會突然跳動;設定頁的 −/+ 是在自動的結果上再微調。
+
+    private var autoZoomTarget = 1f
+    @Volatile private var autoIpdTarget = 0f
+    private var lastDepthAt = 0L
+
+    private fun resetAuto() {
+        autoZoomTarget = 1f
+        autoIpdTarget = 0f
+        renderer.autoZoom = 1f
+        renderer.autoIpd = 0f
+    }
+
+    /** 定時呼叫(TICK_MS):更新目標,畫面數值往目標慢慢靠近 */
+    private fun autoAdjust(p: WebPresentation) {
+        val on = prefs.getBoolean("autoAdjust", true)
+        val m = renderer.mode
+        if (on && m == VrRenderer.MODE_2D && !webCursor && p.isFullscreen) {
+            p.videoRect(false) { r ->
+                autoZoomTarget = if (r == null || (r[2] > 0.97f && r[3] > 0.97f)) 1f else renderer.fitZoomFactor(r[2], r[3])
+            }
+        } else autoZoomTarget = 1f
+        val now = SystemClock.uptimeMillis()
+        if (on && m == VrRenderer.MODE_SBS && !renderer.isCurved()) {
+            if (now - lastDepthAt > 1000) { lastDepthAt = now; renderer.depthRequest = true }
+        } else autoIpdTarget = 0f
+        var changed = false
+        val z = renderer.autoZoom
+        if (z != autoZoomTarget) {
+            renderer.autoZoom = z + (autoZoomTarget - z).coerceIn(-0.04f, 0.04f)   // 每秒最多 0.1 倍
+            changed = true
+        }
+        val d = renderer.autoIpd
+        if (d != autoIpdTarget) {
+            renderer.autoIpd = d + (autoIpdTarget - d).coerceIn(-0.002f, 0.002f)   // 每秒最多 0.005(很慢,不會暈)
+            changed = true
+        }
+        if (changed) redraw()
+    }
+
     // ---------------- VR 檢測 ----------------
     // 戴著盒子一步一步調:頭往左 / 右轉一點 = 數值慢慢變小 / 變大(轉越多變越快),拍盒子兩下 = 確定下一步。
     // 量好的是「人和盒子」的設定,存成所有模式共用的預設值,各模式原本個別調過的值清掉(之後只要微調)。
@@ -2271,12 +2323,18 @@ class MainActivity : Activity(), SensorEventListener {
     )
 
     /** 可以調整的步驟(第 1 步起):調哪一個數值、說明、最快每秒變多少 */
-    private class CalItem(val title: String, val value: Int, val hint: String, val rate: Float)
+    private class CalItem(val title: String, val value: Int, val hint: String, val rate: Float,
+                          val lines: List<String>? = null)
     private val calItems = arrayOf(
         CalItem("基準:左右間距粗調", 0, "兩個大框合成一個框", 0.08f),
         CalItem("左右間距細調", 0, "上下兩條黃線對成一直線", 0.012f),
         CalItem("鏡片校正", 1, "格子線都是直的(不凸也不凹)", 0.12f),
-        CalItem("中間空隙", 2, "鼻子旁邊看不到另一邊的顏色", 0.03f),
+        CalItem("中間空隙", 2, "", 0.03f, listOf(
+            "左眼是藍色、右眼是橘色",
+            "閉上右眼,用左眼看靠鼻子那一側",
+            "有橘色 → 頭往右轉(空隙加大)",
+            "沒有橘色 → 頭往左轉(空隙縮小)",
+            "調到剛好看不到橘色,拍兩下")),
         CalItem("畫面大小", 3, "四個紅色的角剛好都看得到", 0.25f),
     )
 
@@ -2387,7 +2445,8 @@ class MainActivity : Activity(), SensorEventListener {
                     listOf("拍盒子兩下儲存")
             else -> {
                 val item = calItems[step - 1]
-                lines = listOf("$step/${calItems.size} ${item.title}", "頭往左或往右轉一點來調整", "調到${item.hint},拍兩下")
+                lines = listOf("$step/${calItems.size} ${item.title}") +
+                        (item.lines ?: listOf("頭往左或往右轉一點來調整", "調到${item.hint},拍兩下"))
                 val v = calValues[item.value]
                 value = v.format.format(calVal[item.value])
             }

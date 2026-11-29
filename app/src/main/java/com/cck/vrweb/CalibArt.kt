@@ -124,7 +124,8 @@ object CalibArt {
         // 說明
         text.textSize = 46f
         text.color = Hud.TEXT
-        y = if (center) 420f else if (intro) 215f else 820f
+        // 一般步驟的說明放在下方,行數多就往上移
+        y = if (center) 420f else if (intro) 215f else 830f - 64f * (lines.size - 3)
         for (s in lines.drop(1)) { textBox(c, s, y); y += 64f }
         if (value.isNotEmpty()) {
             text.textSize = 52f
