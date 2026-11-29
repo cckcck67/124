@@ -24,6 +24,12 @@ class StartupTest {
         return null
     }
 
+    private fun findButtonStarting(v: View, prefix: String): View? {
+        if (v is Button && v.text.startsWith(prefix)) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findButtonStarting(v.getChildAt(i), prefix)?.let { return it }
+        return null
+    }
+
     @Test
     fun launchEnterVrAndClose() {
         val c = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
@@ -40,6 +46,8 @@ class StartupTest {
         findButton(root, "我的影片")!!.performClick()       // 我的影片清單
         a.onBackPressed()
         findButton(root, "設定")!!.performClick()        // 設定頁
+        findButtonStarting(root, "VR 檢測")!!.performClick()   // VR 檢測:開始後按返回鍵取消
+        a.onBackPressed()                                  // 取消檢測 → 回到設定頁
         a.onBackPressed()
         c.pause().resume()                                 // 切到背景再回來
         c.pause().stop().destroy()

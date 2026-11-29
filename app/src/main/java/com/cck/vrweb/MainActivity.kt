@@ -444,6 +444,8 @@ class MainActivity : Activity(), SensorEventListener {
                 dlg.setOnDismissListener { hideSystemBars() }
                 dlg.show()
             })
+            addRow(settingRow("VR 檢測(左右間距、鏡片、空隙、畫面大小):" +
+                    if (prefs.getBoolean("calibrated", false)) "已完成,可重新檢測" else "尚未檢測") { startCalibration() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
             addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
@@ -1318,7 +1320,7 @@ class MainActivity : Activity(), SensorEventListener {
             val p = presentation
             if (p != null) {
                 if (screen == SCREEN_FLIGHT) sendFlightConfig()   // 飛行速度 / 高度(網頁重新載入後也要再給)
-                if (vrMode && !menuOpen) checkVideoEnd()          // 影片播完:跳出重播 / 回到網頁 / 離開 VR
+                if (vrMode && !menuOpen && !calibrating) checkVideoEnd()          // 影片播完:跳出重播 / 回到網頁 / 離開 VR
                 if (!vrMode && screen == SCREEN_WEB) {
                     // 網頁捲到最上面才顯示網址列
                     p.scrollTop { y ->
@@ -1381,6 +1383,13 @@ class MainActivity : Activity(), SensorEventListener {
         }
         pendingVr = false
         if (!on) { stopWebCursor(); resumeAfterCenter = false }
+        if (!on && calibrating) {   // 檢測中離開 VR(不是按完成):當成取消
+            calibrating = false
+            renderer.calib = false
+            renderer.calibFrame = false
+            renderer.releaseCalib()
+            handler.post { applySettings() }
+        }
         endShown = false
         presentation?.endGuard(on && screen != SCREEN_FLIGHT)
         vrMode = on
@@ -1412,7 +1421,13 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
         if (!on) pendingMapError?.let { code -> pendingMapError = null; handler.post { showMapError(code) } }
-        if (on) {
+        if (on && calibrating) {
+            calLastAt = SystemClock.uptimeMillis()
+        } else if (on) {
+            if (!prefs.getBoolean("calibrated", false) && !calTipShown) {
+                calTipShown = true
+                toast("建議先到「設定 → VR 檢測」,調好左右間距和鏡片")
+            }
             // 影片正在播:先暫停,置中倒數完再繼續播(倒數時不會錯過內容)
             resumeAfterCenter = false
             val wasPlaying = pausedForRotate   // 轉橫式時暫停的影片,置中後也要繼續
@@ -1685,6 +1700,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** VR 模式點一下螢幕 / 按遙控器確認鍵 */
     private fun onSelect() {
+        if (calibrating) { calibNext(); return }
         when {
             menuOpen -> if (menu.hover != VrMenu.NONE) activate(menu.hover)
             else -> presentation?.togglePlay()      // 沒開面板時點一下 = 播放/暫停
@@ -1712,6 +1728,7 @@ class MainActivity : Activity(), SensorEventListener {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            calibrating -> endCalibration(false)       // VR 檢測:取消,不儲存
             vrMode -> setVr(false)
             subScreen -> goHome()                       // 設定 / 我的影片 → 首頁
             screen != SCREEN_HOME -> navBack()
@@ -1786,6 +1803,7 @@ class MainActivity : Activity(), SensorEventListener {
         val az = sensorAz
         val down = sensorDown
         lastAz = az
+        if (calibrating) { calibTick(az); return@Runnable }
         // 面板打開時畫面不動,紅點才不會因為網頁忙著轉畫面而亂飄
         if (renderer.mode == VrRenderer.MODE_YT && !menuOpen) youtubeLook(az, down)
 
@@ -1993,6 +2011,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun onBoxDoubleTap() {
         if (!vrMode) return
         buzz()
+        if (calibrating) { calibNext(); return }
         val p = presentation ?: return
         if (menuOpen) {   // 面板 / 播完選單:直接按下紅點指著的按鈕
             val t = menu.hover
@@ -2236,6 +2255,131 @@ class MainActivity : Activity(), SensorEventListener {
         handler.removeCallbacks(hideMsg)
         if (recenterAt == 0L) renderer.showHud = false
         redraw()
+    }
+
+    // ---------------- VR 檢測 ----------------
+    // 戴著盒子一步一步調:頭往左 / 右轉一點 = 數值慢慢變小 / 變大(轉越多變越快),拍盒子兩下 = 確定下一步。
+    // 量好的是「人和盒子」的設定,存成所有模式共用的預設值,各模式原本個別調過的值清掉(之後只要微調)。
+
+    private class CalItem(val name: String, val hint: String, val min: Float, val max: Float,
+                          val rate: Float, val format: String)
+
+    private val calItems = arrayOf(
+        CalItem("左右間距", "十字只看到一個、而且最清楚", -0.3f, 0.1f, 0.03f, "%+.3f"),
+        CalItem("鏡片校正", "格子線都是直的(不凸也不凹)", 0f, 0.6f, 0.15f, "%.2f"),
+        CalItem("中間空隙", "鼻子旁邊看不到另一邊的顏色", 0f, 0.2f, 0.04f, "%.3f"),
+        CalItem("畫面大小", "四個紅色的角剛好都看得到", 1f, 2.5f, 0.3f, "%.2f倍"),
+    )
+
+    private var calibrating = false
+    private var calTipShown = false
+    private var calStep = CalibArt.STEP_INTRO
+    private var calBaseAz = 0f       // 這一步開始時的面向(頭往左右轉多少,以此為準)
+    private var calLastAt = 0L
+    private var calLastDraw = 0L
+    private val calVal = FloatArray(4)
+
+    private fun startCalibration() {
+        calVal[0] = prefs.getFloat("ipd2", defaultIpd())
+        calVal[1] = prefs.getFloat("k", 0.15f)
+        calVal[2] = prefs.getFloat("gapFlat", 0.1f)
+        calVal[3] = prefs.getFloat("zoom", 1.4f)
+        for (i in calVal.indices) calVal[i] = calVal[i].coerceIn(calItems[i].min, calItems[i].max)
+        calibrating = true
+        calStep = CalibArt.STEP_INTRO
+        showOverlay(null)
+        subScreen = false
+        renderer.lift = prefs.getFloat("m${VrRenderer.MODE_2D}_lift", prefs.getFloat("lift", 0.05f))
+        applyCalib()
+        drawCalib()
+        renderer.calib = true
+        setVr(true)
+    }
+
+    /** 結束檢測;save = 按完最後一步(儲存),否則取消 */
+    private fun endCalibration(save: Boolean) {
+        if (save) {
+            val e = prefs.edit()
+            // 各模式(和空中遊覽)個別存過的間距 / 空隙 / 大小清掉,改用檢測的結果
+            val own = Regex("^(m\\d+|fly)_(ipd|gap|zoom)$")
+            for (k in prefs.all.keys) if (own.matches(k)) e.remove(k)
+            e.putFloat("ipd2", calVal[0])
+                .putFloat("k", calVal[1])
+                .putFloat("gapFlat", calVal[2])
+                .putFloat("gapSphere", calVal[2])
+                .putFloat("zoom", calVal[3])
+                .putBoolean("calibrated", true)
+                .apply()
+        }
+        calibrating = false
+        pendingVr = false
+        renderer.calib = false
+        renderer.calibFrame = false
+        renderer.releaseCalib()
+        if (vrMode) setVr(false)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        applySettings()
+        showSettings()
+        if (save) toast("VR 檢測完成,已儲存")
+    }
+
+    /** 把檢測中的數值直接套到畫面上 */
+    private fun applyCalib() {
+        renderer.ipd = calVal[0]
+        renderer.distortion = calVal[1]
+        renderer.gap = calVal[2]
+        renderer.zoom = calVal[3]
+        renderer.calibFrame = calStep == CalibArt.STEP_FRAME
+    }
+
+    private fun calibNext() {
+        calStep++
+        calBaseAz = lastAz
+        if (calStep > CalibArt.STEP_DONE) { endCalibration(true); return }
+        applyCalib()
+        drawCalib()
+        redraw()
+    }
+
+    /** 每次頭部方向更新:頭轉離這一步開始的方向超過 5 度,數值就往那邊慢慢變 */
+    private fun calibTick(az: Float) {
+        val now = SystemClock.uptimeMillis()
+        val dt = (now - calLastAt).coerceIn(0L, 100L) / 1000f
+        calLastAt = now
+        val i = calStep - 1
+        if (i !in calItems.indices) return
+        var d = Math.toDegrees((az - calBaseAz).toDouble()).toFloat()
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        val m = ((kotlin.math.abs(d) - 5f) / 20f).coerceIn(0f, 1f)
+        if (m <= 0f) return
+        val item = calItems[i]
+        // 轉一點點 = 很慢(好微調),轉 25 度 = 最快
+        calVal[i] = (calVal[i] + kotlin.math.sign(d) * m * m * item.rate * dt).coerceIn(item.min, item.max)
+        applyCalib()
+        if (now - calLastDraw > 150) drawCalib()
+        redraw()
+    }
+
+    private fun drawCalib() {
+        calLastDraw = SystemClock.uptimeMillis()
+        val step = calStep
+        val lines: List<String>
+        var value = ""
+        when (step) {
+            CalibArt.STEP_INTRO -> lines = listOf("VR 檢測", "把手機放進盒子戴好、看正前方",
+                "拍盒子兩下開始", "(按手機返回鍵可以取消)")
+            CalibArt.STEP_DONE -> lines = listOf("檢測完成") +
+                    calItems.indices.map { calItems[it].name + " " + calItems[it].format.format(calVal[it]) } +
+                    listOf("拍盒子兩下儲存")
+            else -> {
+                val item = calItems[step - 1]
+                lines = listOf("$step/4 ${item.name}", "頭往左或往右轉一點來調整", "調到${item.hint},拍兩下")
+                value = item.format.format(calVal[step - 1])
+            }
+        }
+        val aspect = if (step == CalibArt.STEP_FRAME) pageW.toFloat() / pageH.coerceAtLeast(1) else renderer.eyeAspect()
+        renderer.updateCalib { b -> CalibArt.draw(b, step, lines, value, aspect) }
     }
 
     // ---------------- 置中倒數 ----------------

@@ -256,6 +256,9 @@ class VrRenderer(
     @Volatile var gap = 0.1f
     @Volatile var panelDepth = 0f   // 面板距離:兩眼面板往中間移(正 = 看起來較近,佔單眼寬度比例)
     @Volatile var showHud = false   // 畫面正中央的倒數數字
+    // VR 檢測:畫檢測圖(CalibArt)取代網頁;calibFrame = 用平面模式的畫面大小 / 高低(量畫面大小用)
+    @Volatile var calib = false
+    @Volatile var calibFrame = false
     @Volatile var showCursor = false
     @Volatile var showPanel = false
     @Volatile var cursorX = 0.5f    // 0~1,原始畫面座標
@@ -351,6 +354,32 @@ class VrRenderer(
     private val panelLock = Any()
     private val panelBitmap = Bitmap.createBitmap(VrMenu.W, VrMenu.H, Bitmap.Config.ARGB_8888)
     private var panelDirty = false
+    private var calibTex = 0
+    private var calibBitmap: Bitmap? = null   // 用到檢測時才建立(約 8MB)
+    private var calibDirty = false
+
+    /** 單眼畫面的寬 / 高(VR 檢測畫圖用) */
+    fun eyeAspect() = (viewW / 2f) / viewH.coerceAtLeast(1)
+
+    /** 在主執行緒畫檢測圖;畫完後下一個畫格上傳成材質 */
+    fun updateCalib(draw: (Bitmap) -> Unit) {
+        synchronized(panelLock) {
+            val b = calibBitmap ?: Bitmap.createBitmap(CalibArt.HALF * 2, CalibArt.HALF, Bitmap.Config.ARGB_8888)
+                .also { calibBitmap = it }
+            draw(b)
+            calibDirty = true
+        }
+        onDirty()
+    }
+
+    /** 檢測結束:釋放檢測圖 */
+    fun releaseCalib() {
+        synchronized(panelLock) {
+            calibBitmap?.recycle()
+            calibBitmap = null
+            calibDirty = false
+        }
+    }
 
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
@@ -449,7 +478,16 @@ class VrRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        synchronized(panelLock) { panelDirty = true; hudDirty = true }  // GL 環境重建後要重新上傳
+        GLES20.glGenTextures(1, ids, 0)
+        calibTex = ids[0]
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calibTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        // GL 環境重建後要重新上傳
+        synchronized(panelLock) { panelDirty = true; hudDirty = true; calibDirty = calibBitmap != null }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -573,6 +611,14 @@ class VrRenderer(
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 hudDirty = false
             }
+            val cb = calibBitmap
+            if (calibDirty && cb != null) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calibTex)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, cb, 0)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                calibDirty = false
+            }
         }
 
         val eyeW = viewW / 2
@@ -593,6 +639,18 @@ class VrRenderer(
             // 中間空隙:左眼裁掉右緣、右眼裁掉左緣
             if (eye == 0) GLES20.glScissor(0, 0, eyeW - halfGap, viewH)
             else GLES20.glScissor(eyeW + halfGap, 0, eyeW - halfGap, viewH)
+
+            if (calib) {
+                // VR 檢測:整個單眼畫面(或平面模式的畫面範圍)畫檢測圖,套用目前的間距、空隙、鏡片校正
+                if (calibFrame) {
+                    val z = zoom
+                    val vy = cy + lift * viewH
+                    GLES20.glViewport((cx - r[2] * z / 2f).toInt(), (vy - r[3] * z / 2f).toInt(),
+                        (r[2] * z).toInt(), (r[3] * z).toInt())
+                } else GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
+                drawCalib(eye)
+                continue
+            }
 
             // 這隻眼睛取來源的哪一塊(左右3D 取左 / 右半,上下3D 取上 / 下半)
             var sx = c[2]; var sy = c[3]; var ox = c[0]; var oy = c[1]
@@ -713,6 +771,22 @@ class VrRenderer(
         val dist = (1.4f / curveSize).coerceIn(0.3f, 1.8f)
         // 站的位置要在圓裡面(弧度很大又站很遠時,最遠只退到靠近圓的邊)
         GLES20.glUniform1f(p.uZo, (1f - dist / radius).coerceAtLeast(-0.9f))
+        bindQuad(p.aPos, p.aUv)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun drawCalib(eye: Int) {
+        val p = flatProg[1]   // 一般 2D 材質版本
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUseProgram(p.id)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calibTex)
+        GLES20.glUniform1i(p.uTex, 4)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1f(p.uK, distortion)
+        GLES20.glUniform1f(p.uTilt, 0f)
+        // 點陣圖第一列在材質 y = 0(畫面下方),上下翻過來;左眼取左半、右眼取右半
+        GLES20.glUniform4f(p.uSrc, 0.5f, -1f, if (eye == 0) 0f else 0.5f, 1f)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

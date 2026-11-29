@@ -64,6 +64,11 @@
 - 直式時一律先暫停影片 → 轉橫式 → 等 0.8 秒網頁排好才進 VR;2.5 秒還沒轉好就直接進
 - 記憶體不足造成的「跳出去」也有發生過:查原因先看設定頁「閃退紀錄」(`filesDir/crash.txt`)
 
+**VR 檢測**(MainActivity「VR 檢測」區塊、`CalibArt.kt` 畫檢測圖、`VrRenderer.calib`)
+- 四步:左右間距 `ipd2`、鏡片校正 `k`、中間空隙 `gapFlat`/`gapSphere`、畫面大小 `zoom`(都是共用預設值);儲存時清掉 `m模式_ipd/gap/zoom` 與 `fly_*`
+- 頭轉超過 5 度開始調、25 度最快(`calItems` 的 rate);拍盒子兩下或點螢幕 = 下一步;返回鍵 = 取消不存
+- 第二步(之後):依影片自動調整(畫面大小依影片比例、左右3D 自動深度)
+
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 
 **介面風格**(`Hud.kt`):深藍底、發光藍框、斜切角、線條圖示;全部靜止不動(避免頭暈)。對話框用 `res/values/themes.xml` 的 `HudDialog`;flight.html、start.html 用同樣的 CSS 顏色。
