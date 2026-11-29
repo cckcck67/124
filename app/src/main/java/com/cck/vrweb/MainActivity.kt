@@ -913,6 +913,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** 套用目前功能 / 模式自己存的設定 */
     private fun applySettings() {
+        // 電影院等非球面模式也用檢測量到的 VR視野(球面模式由自己的設定覆蓋)
+        renderer.fovDeg = prefs.getFloat("fov", 90f)
         for (st in currentSettings()) st.apply(settingValue(st))
         redraw()
     }
@@ -1785,7 +1787,7 @@ class MainActivity : Activity(), SensorEventListener {
             redraw()
         }
 
-        if (VrRenderer.isSphere(renderer.mode) || renderer.isCurved()) {
+        if (VrRenderer.isSphere(renderer.mode) || renderer.isCurved() || renderer.calibSphere) {
             // 相機座標(右、上、前) → 參考座標(右、上、前),直行優先;兩份陣列輪流寫,不產生新物件
             headIdx = 1 - headIdx
             val h = headBuf[headIdx]
@@ -1812,7 +1814,7 @@ class MainActivity : Activity(), SensorEventListener {
         val az = sensorAz
         val down = sensorDown
         lastAz = az
-        if (calibrating) { calibTick(az); return@Runnable }
+        if (calibrating) { calibTick(az, down); return@Runnable }
         // 面板打開時畫面不動,紅點才不會因為網頁忙著轉畫面而亂飄
         if (renderer.mode == VrRenderer.MODE_YT && !menuOpen) youtubeLook(az, down)
 
@@ -2313,21 +2315,24 @@ class MainActivity : Activity(), SensorEventListener {
     // 戴著盒子一步一步調:頭往左 / 右轉一點 = 數值慢慢變小 / 變大(轉越多變越快),拍盒子兩下 = 確定下一步。
     // 量好的是「人和盒子」的設定,存成所有模式共用的預設值,各模式原本個別調過的值清掉(之後只要微調)。
 
-    // 檢測的四個數值(calVal 的順序)
+    // 檢測的數值(calVal 的順序)
     private class CalValue(val name: String, val min: Float, val max: Float, val format: String)
     private val calValues = arrayOf(
         CalValue("左右間距", -0.3f, 0.1f, "%+.3f"),
         CalValue("鏡片校正", 0f, 0.6f, "%.2f"),
         CalValue("中間空隙", 0f, 0.2f, "%.3f"),
         CalValue("畫面大小", 1f, 2.5f, "%.2f倍"),
+        CalValue("VR視野", 60f, 130f, "%.0f度"),
     )
 
-    /** 可以調整的步驟(第 1 步起):調哪一個數值、說明、最快每秒變多少 */
+    /** 可以調整的步驟(第 1 步起):調哪一個數值、說明、最快每秒變多少;pitch = 用抬頭 / 低頭調(不是左右轉) */
     private class CalItem(val title: String, val value: Int, val hint: String, val rate: Float,
-                          val lines: List<String>? = null)
+                          val lines: List<String>? = null, val pitch: Boolean = false)
     private val calItems = arrayOf(
-        CalItem("基準:左右間距粗調", 0, "兩個大框合成一個框", 0.08f),
-        CalItem("左右間距細調", 0, "上下兩條黃線對成一直線", 0.012f),
+        CalItem("左右間距(只用左眼)", 0, "", 0.01f, listOf(
+            "閉上右眼,只用左眼看格子",
+            "左右兩邊的格子一樣大、彎的樣子一樣 = 對了",
+            "頭往左或往右轉一點來調整,調好拍兩下")),
         CalItem("鏡片校正", 1, "格子線都是直的(不凸也不凹)", 0.12f),
         CalItem("中間空隙", 2, "", 0.03f, listOf(
             "左眼是藍色、右眼是橘色",
@@ -2335,6 +2340,10 @@ class MainActivity : Activity(), SensorEventListener {
             "有橘色 → 頭往右轉(空隙加大)",
             "沒有橘色 → 頭往左轉(空隙縮小)",
             "調到剛好看不到橘色,拍兩下")),
+        CalItem("VR視野", 4, "", 12f, listOf(
+            "頭不動,只用眼睛看兩旁的紅圓",
+            "兩旁比中間大 → 抬頭一下;比中間小 → 低頭一下",
+            "回到正前方比較,一樣大就拍兩下"), pitch = true),
         CalItem("畫面大小", 3, "四個紅色的角剛好都看得到", 0.25f),
     )
 
@@ -2344,13 +2353,48 @@ class MainActivity : Activity(), SensorEventListener {
     private var calBaseAz = 0f       // 這一步開始時的面向(頭往左右轉多少,以此為準)
     private var calLastAt = 0L
     private var calLastDraw = 0L
-    private val calVal = FloatArray(4)
+    private val calVal = FloatArray(5)
 
+    /** 鏡片中心距離(公釐)→ 左右間距:兩眼畫面中心的距離 = 鏡片距離 */
+    private fun ipdForLens(mm: Float): Float {
+        val m = resources.displayMetrics
+        val w = maxOf(m.widthPixels, m.heightPixels).toFloat()
+        val dpi = (m.xdpi + m.ydpi) / 2f
+        if (dpi <= 0f) return defaultIpd()
+        val eyeW = w / 2f
+        val lensPx = mm / 25.4f * dpi
+        return ((lensPx - eyeW) / 2f / eyeW).coerceIn(-0.3f, 0.1f)
+    }
+
+    /** 先問 VR 盒子的鏡片距離(用尺量兩個鏡片中心),再開始檢測 */
     private fun startCalibration() {
-        calVal[0] = prefs.getFloat("ipd2", defaultIpd())
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(prefs.getFloat("lensMm", 63f).let { if (it % 1f == 0f) it.toInt().toString() else it.toString() })
+            setTextColor(Hud.TEXT)
+            selectAll()
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("VR 盒子的鏡片距離(公釐)")
+            .setMessage("用尺量兩個鏡片「中心到中心」的距離,例如 68。\n不知道就用 63(一般盒子)。")
+            .setView(input)
+            .setPositiveButton("開始檢測") { _, _ ->
+                val mm = input.text.toString().toFloatOrNull()?.coerceIn(45f, 85f) ?: 63f
+                prefs.edit().putFloat("lensMm", mm).apply()
+                beginCalibration(ipdForLens(mm))
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnDismissListener { hideSystemBars() }
+        dlg.show()
+    }
+
+    private fun beginCalibration(ipd: Float) {
+        calVal[0] = ipd
         calVal[1] = prefs.getFloat("k", 0.15f)
         calVal[2] = prefs.getFloat("gapFlat", 0.1f)
         calVal[3] = prefs.getFloat("zoom", 1.4f)
+        calVal[4] = prefs.getFloat("fov", 90f)
         for (i in calVal.indices) calVal[i] = calVal[i].coerceIn(calValues[i].min, calValues[i].max)
         calibrating = true
         calStep = CalibArt.STEP_INTRO
@@ -2367,14 +2411,15 @@ class MainActivity : Activity(), SensorEventListener {
     private fun endCalibration(save: Boolean) {
         if (save) {
             val e = prefs.edit()
-            // 各模式(和空中遊覽)個別存過的間距 / 空隙 / 大小清掉,改用檢測的結果
-            val own = Regex("^(m\\d+|fly)_(ipd|gap|zoom)$")
+            // 各模式(和空中遊覽)個別存過的間距 / 空隙 / 大小 / 視野清掉,改用檢測的結果
+            val own = Regex("^(m\\d+|fly)_(ipd|gap|zoom|fov)$")
             for (k in prefs.all.keys) if (own.matches(k)) e.remove(k)
             e.putFloat("ipd2", calVal[0])
                 .putFloat("k", calVal[1])
                 .putFloat("gapFlat", calVal[2])
                 .putFloat("gapSphere", calVal[2])
                 .putFloat("zoom", calVal[3])
+                .putFloat("fov", calVal[4])
                 .putBoolean("calibrated", true)
                 .apply()
         }
@@ -2382,6 +2427,8 @@ class MainActivity : Activity(), SensorEventListener {
         pendingVr = false
         renderer.calib = false
         renderer.calibFrame = false
+        renderer.calibSphere = false
+        renderer.calibLine = false
         renderer.releaseCalib()
         if (vrMode) setVr(false)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
@@ -2396,35 +2443,49 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.distortion = calVal[1]
         renderer.gap = calVal[2]
         renderer.zoom = calVal[3]
+        renderer.fovDeg = calVal[4]
         renderer.calibFrame = calStep == CalibArt.STEP_FRAME
-        renderer.calibLine = calStep == CalibArt.STEP_INTRO || calStep == CalibArt.STEP_COARSE
+        renderer.calibSphere = calStep == CalibArt.STEP_FOV
+        renderer.calibLine = calStep == CalibArt.STEP_INTRO
     }
 
     private fun calibNext() {
         calStep++
         calBaseAz = lastAz
         if (calStep > CalibArt.STEP_DONE) { endCalibration(true); return }
+        // VR視野:紅圓放在現在看的方向(以目前的頭為正前方)
+        if (calStep == CalibArt.STEP_FOV) recenter = true
         applyCalib()
         drawCalib()
         redraw()
     }
 
-    /** 每次頭部方向更新:頭轉離這一步開始的方向超過 5 度,數值就往那邊慢慢變 */
-    private fun calibTick(az: Float) {
+    /** 每次頭部方向更新:頭轉離這一步開始的方向超過 5 度(視野那步:抬頭 / 低頭超過 8 度),數值就往那邊慢慢變 */
+    private fun calibTick(az: Float, down: Float) {
         val now = SystemClock.uptimeMillis()
         val dt = (now - calLastAt).coerceIn(0L, 100L) / 1000f
         calLastAt = now
         val i = calStep - 1
         if (i !in calItems.indices) return
-        var d = Math.toDegrees((az - calBaseAz).toDouble()).toFloat()
-        if (d > 180f) d -= 360f
-        if (d < -180f) d += 360f
-        val m = ((kotlin.math.abs(d) - 5f) / 20f).coerceIn(0f, 1f)
-        if (m <= 0f) return
         val item = calItems[i]
+        val m: Float
+        val dir: Float
+        if (item.pitch) {
+            // 置中後低頭角度以正前方為 0;抬頭 = 加大視野(兩旁的圓變小)
+            val up = -Math.toDegrees(down.toDouble()).toFloat()
+            m = ((kotlin.math.abs(up) - 8f) / 17f).coerceIn(0f, 1f)
+            dir = kotlin.math.sign(up)
+        } else {
+            var d = Math.toDegrees((az - calBaseAz).toDouble()).toFloat()
+            if (d > 180f) d -= 360f
+            if (d < -180f) d += 360f
+            m = ((kotlin.math.abs(d) - 5f) / 20f).coerceIn(0f, 1f)
+            dir = kotlin.math.sign(d)
+        }
+        if (m <= 0f) return
         val v = calValues[item.value]
         // 轉一點點 = 很慢(好微調),轉 25 度 = 最快
-        calVal[item.value] = (calVal[item.value] + kotlin.math.sign(d) * m * m * item.rate * dt).coerceIn(v.min, v.max)
+        calVal[item.value] = (calVal[item.value] + dir * m * m * item.rate * dt).coerceIn(v.min, v.max)
         applyCalib()
         if (now - calLastDraw > 150) drawCalib()
         redraw()
@@ -2436,7 +2497,7 @@ class MainActivity : Activity(), SensorEventListener {
         val lines: List<String>
         var value = ""
         when (step) {
-            CalibArt.STEP_INTRO -> lines = listOf("基準:把手機放正",
+            CalibArt.STEP_INTRO -> lines = listOf("把手機放正",
                 "左右移動手機,", "讓中間白線對準盒子正中間",
                 "左眼只看到「左」、右眼只看到「右」",
                 "放好後拍盒子兩下(返回鍵 = 取消)")
@@ -2451,7 +2512,7 @@ class MainActivity : Activity(), SensorEventListener {
                 value = v.format.format(calVal[item.value])
             }
         }
-        val aspect = if (step == CalibArt.STEP_FRAME) pageW.toFloat() / pageH.coerceAtLeast(1) else renderer.eyeAspect()
+        val aspect = if (step == CalibArt.STEP_FOV) 1f else if (step == CalibArt.STEP_FRAME) pageW.toFloat() / pageH.coerceAtLeast(1) else renderer.eyeAspect()
         renderer.updateCalib { b -> CalibArt.draw(b, step, lines, value, aspect) }
     }
 

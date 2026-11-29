@@ -262,6 +262,7 @@ class VrRenderer(
     @Volatile var calib = false
     @Volatile var calibFrame = false
     @Volatile var calibLine = false
+    @Volatile var calibSphere = false   // VR視野檢測:檢測圖當成 180 度球面影片,跟著頭轉
     // 依影片自動調整(MainActivity 慢慢改,避免畫面跳動):
     // autoZoom = 平面 2D 畫面大小的倍率(依影片比例);autoIpd = 左右3D 額外的左右間距(依影片深度)
     @Volatile var autoZoom = 1f
@@ -663,6 +664,11 @@ class VrRenderer(
 
             if (calib) {
                 // VR 檢測:整個單眼畫面(或平面模式的畫面範圍)畫檢測圖,套用目前的間距、空隙、鏡片校正
+                if (calibSphere) {
+                    GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
+                    drawCalibSphere(eyeW.toFloat() / viewH)
+                    continue
+                }
                 if (calibFrame) {
                     val z = zoom
                     val vy = cy + lift * viewH
@@ -850,6 +856,25 @@ class VrRenderer(
         val eyeW = viewW / 2f
         val imgW = fitRect(eyeW, viewH.toFloat())[2] * zoom
         onDepth((-d * imgW / (2f * eyeW)).coerceIn(-0.05f, 0.05f))
+    }
+
+    private fun drawCalibSphere(aspect: Float) {
+        val p = sphereProg[1]
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glUseProgram(p.id)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calibTex)
+        GLES20.glUniform1i(p.uTex, 4)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1f(p.uK, distortion)
+        GLES20.glUniformMatrix3fv(p.uHead, 1, false, head, 0)
+        val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
+        GLES20.glUniform2f(p.uTan, tx, tx / aspect)
+        // 兩眼都用左半(同一張圖),上下翻過來
+        GLES20.glUniform4f(p.uSrc, 0.5f, -1f, 0f, 1f)
+        GLES20.glUniform1f(p.uLon, (1.0 / Math.PI).toFloat())
+        bindQuad(p.aPos, p.aUv)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
     private fun drawCalib(eye: Int) {

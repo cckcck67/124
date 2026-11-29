@@ -9,11 +9,11 @@ import android.graphics.Paint
  * aspect = 單眼畫面的寬 / 高,畫的時候先把橫向壓回去,圓才會是圓的。
  */
 object CalibArt {
-    const val STEP_INTRO = 0    // 基準一:手機放正(畫面正中間的白線對準盒子中間)
-    const val STEP_COARSE = 1   // 基準二:左右間距粗調(兩個大框合成一個)
-    const val STEP_IPD = 2      // 左右間距細調(上下兩條線對成一直線)
-    const val STEP_LENS = 3
-    const val STEP_GAP = 4
+    const val STEP_INTRO = 0    // 手機放正(畫面正中間的白線對準盒子中間)
+    const val STEP_SYM = 1      // 左右間距確認:只給左眼看格子,左右對稱 = 畫面中心對準鏡片中心
+    const val STEP_LENS = 2
+    const val STEP_GAP = 3
+    const val STEP_FOV = 4      // VR視野:一排一樣大的圓(球面,固定在空間中)
     const val STEP_FRAME = 5
     const val STEP_DONE = 6
 
@@ -37,9 +37,11 @@ object CalibArt {
             c.save()
             c.translate(eye * HALF.toFloat(), 0f)
             c.clipRect(0f, 0f, HALF.toFloat(), HALF.toFloat())
-            c.scale(1f / aspect.coerceAtLeast(0.2f), 1f, C, C)
+            // VR視野那一步是 180 度的球面圖(經緯度),不用壓
+            val a = if (step == STEP_FOV) 1f else aspect.coerceAtLeast(0.2f)
+            c.scale(1f / a, 1f, C, C)
             // 壓回去之後,看得到的橫向範圍
-            val halfW = C * aspect
+            val halfW = C * a
             drawEye(c, step, eye, halfW)
             drawText(c, step, lines, value)
             c.restore()
@@ -54,27 +56,29 @@ object CalibArt {
                 text.color = if (eye == 0) 0xFF4F9BFF.toInt() else 0xFFFFA04F.toInt()
                 c.drawText(if (eye == 0) "左" else "右", C, 760f, text)
             }
-            STEP_COARSE -> {
-                // 粗調:又大又粗的框,差很多時也看得出是兩個框
-                line.color = Hud.TEXT
-                line.strokeWidth = 26f
-                c.drawRect(C - 230f, C - 230f, C + 230f, C + 230f, line)
-                fill.color = 0xFFFF4040.toInt()
-                c.drawCircle(C, C, 40f, fill)
+            STEP_SYM -> {
+                // 只給左眼:整面格子 + 中間十字。畫面中心對準鏡片中心時,左右兩邊的格子一樣大、彎得一樣
+                if (eye == 0) {
+                    line.color = Hud.TEXT
+                    line.strokeWidth = 3f
+                    var x = C
+                    while (x < C + halfW + 64f) { c.drawLine(x, 0f, x, HALF.toFloat(), line); c.drawLine(2 * C - x, 0f, 2 * C - x, HALF.toFloat(), line); x += 85f }
+                    var y = C
+                    while (y < HALF + 64f) { c.drawLine(C - halfW, y, C + halfW, y, line); c.drawLine(C - halfW, 2 * C - y, C + halfW, 2 * C - y, line); y += 85f }
+                    line.color = 0xFFFF4040.toInt()
+                    line.strokeWidth = 8f
+                    c.drawLine(C, C - 120f, C, C + 120f, line)
+                    c.drawLine(C - 120f, C, C + 120f, C, line)
+                }
             }
-            STEP_IPD -> {
-                // 細調:同心圓和橫線兩眼都有(幫眼睛對在一起);
-                // 上面的黃線只給左眼、下面的只給右眼:間距對了,上下兩條線會對成一直線
+            STEP_FOV -> {
+                // 180 度球面圖:水平線上每 20 度一個圓,每個圓實際上一樣大(半徑 6 度)
+                val px = HALF / 180f   // 每度幾個像素
                 line.color = Hud.LINE
-                line.strokeWidth = 4f
-                for (r in floatArrayOf(70f, 140f, 210f)) c.drawCircle(C, C, r, line)
-                line.color = Hud.TEXT
-                line.strokeWidth = 6f
-                c.drawLine(C - 230f, C, C + 230f, C, line)
-                line.color = 0xFFFFE040.toInt()
-                line.strokeWidth = 10f
-                if (eye == 0) c.drawLine(C, C - 200f, C, C - 20f, line)
-                else c.drawLine(C, C + 20f, C, C + 200f, line)
+                line.strokeWidth = 3f
+                c.drawLine(0f, C, HALF.toFloat(), C, line)
+                fill.color = 0xFFFF4040.toInt()
+                for (lon in -80..80 step 20) c.drawCircle(C + lon * px, C, 6f * px, fill)
             }
             STEP_LENS -> {
                 // 整面格子線:鏡片校正對了,線都是直的
@@ -116,6 +120,16 @@ object CalibArt {
         if (lines.isEmpty()) return
         val center = step == STEP_DONE
         val intro = step == STEP_INTRO
+        if (step == STEP_FOV) {
+            // 球面圖:文字放在水平線附近(上下太遠會被拉寬)
+            text.textSize = 40f; text.color = Hud.BRIGHT
+            textBox(c, lines[0], 330f)
+            if (value.isNotEmpty()) { text.color = Hud.GREEN; textBox(c, value, 390f) }
+            text.textSize = 34f; text.color = Hud.TEXT
+            var fy = 610f
+            for (s in lines.drop(1)) { textBox(c, s, fy); fy += 48f }
+            return
+        }
         // 標題
         text.textSize = 64f
         text.color = Hud.BRIGHT
