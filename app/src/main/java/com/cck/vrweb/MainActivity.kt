@@ -2261,14 +2261,23 @@ class MainActivity : Activity(), SensorEventListener {
     // 戴著盒子一步一步調:頭往左 / 右轉一點 = 數值慢慢變小 / 變大(轉越多變越快),拍盒子兩下 = 確定下一步。
     // 量好的是「人和盒子」的設定,存成所有模式共用的預設值,各模式原本個別調過的值清掉(之後只要微調)。
 
-    private class CalItem(val name: String, val hint: String, val min: Float, val max: Float,
-                          val rate: Float, val format: String)
+    // 檢測的四個數值(calVal 的順序)
+    private class CalValue(val name: String, val min: Float, val max: Float, val format: String)
+    private val calValues = arrayOf(
+        CalValue("左右間距", -0.3f, 0.1f, "%+.3f"),
+        CalValue("鏡片校正", 0f, 0.6f, "%.2f"),
+        CalValue("中間空隙", 0f, 0.2f, "%.3f"),
+        CalValue("畫面大小", 1f, 2.5f, "%.2f倍"),
+    )
 
+    /** 可以調整的步驟(第 1 步起):調哪一個數值、說明、最快每秒變多少 */
+    private class CalItem(val title: String, val value: Int, val hint: String, val rate: Float)
     private val calItems = arrayOf(
-        CalItem("左右間距", "十字只看到一個、而且最清楚", -0.3f, 0.1f, 0.03f, "%+.3f"),
-        CalItem("鏡片校正", "格子線都是直的(不凸也不凹)", 0f, 0.6f, 0.15f, "%.2f"),
-        CalItem("中間空隙", "鼻子旁邊看不到另一邊的顏色", 0f, 0.2f, 0.04f, "%.3f"),
-        CalItem("畫面大小", "四個紅色的角剛好都看得到", 1f, 2.5f, 0.3f, "%.2f倍"),
+        CalItem("基準:左右間距粗調", 0, "兩個大框合成一個框", 0.08f),
+        CalItem("左右間距細調", 0, "上下兩條黃線對成一直線", 0.012f),
+        CalItem("鏡片校正", 1, "格子線都是直的(不凸也不凹)", 0.12f),
+        CalItem("中間空隙", 2, "鼻子旁邊看不到另一邊的顏色", 0.03f),
+        CalItem("畫面大小", 3, "四個紅色的角剛好都看得到", 0.25f),
     )
 
     private var calibrating = false
@@ -2284,7 +2293,7 @@ class MainActivity : Activity(), SensorEventListener {
         calVal[1] = prefs.getFloat("k", 0.15f)
         calVal[2] = prefs.getFloat("gapFlat", 0.1f)
         calVal[3] = prefs.getFloat("zoom", 1.4f)
-        for (i in calVal.indices) calVal[i] = calVal[i].coerceIn(calItems[i].min, calItems[i].max)
+        for (i in calVal.indices) calVal[i] = calVal[i].coerceIn(calValues[i].min, calValues[i].max)
         calibrating = true
         calStep = CalibArt.STEP_INTRO
         showOverlay(null)
@@ -2330,6 +2339,7 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.gap = calVal[2]
         renderer.zoom = calVal[3]
         renderer.calibFrame = calStep == CalibArt.STEP_FRAME
+        renderer.calibLine = calStep == CalibArt.STEP_INTRO || calStep == CalibArt.STEP_COARSE
     }
 
     private fun calibNext() {
@@ -2354,8 +2364,9 @@ class MainActivity : Activity(), SensorEventListener {
         val m = ((kotlin.math.abs(d) - 5f) / 20f).coerceIn(0f, 1f)
         if (m <= 0f) return
         val item = calItems[i]
+        val v = calValues[item.value]
         // 轉一點點 = 很慢(好微調),轉 25 度 = 最快
-        calVal[i] = (calVal[i] + kotlin.math.sign(d) * m * m * item.rate * dt).coerceIn(item.min, item.max)
+        calVal[item.value] = (calVal[item.value] + kotlin.math.sign(d) * m * m * item.rate * dt).coerceIn(v.min, v.max)
         applyCalib()
         if (now - calLastDraw > 150) drawCalib()
         redraw()
@@ -2367,15 +2378,18 @@ class MainActivity : Activity(), SensorEventListener {
         val lines: List<String>
         var value = ""
         when (step) {
-            CalibArt.STEP_INTRO -> lines = listOf("VR 檢測", "把手機放進盒子戴好、看正前方",
-                "拍盒子兩下開始", "(按手機返回鍵可以取消)")
+            CalibArt.STEP_INTRO -> lines = listOf("基準:把手機放正",
+                "左右移動手機,", "讓中間白線對準盒子正中間",
+                "左眼只看到「左」、右眼只看到「右」",
+                "放好後拍盒子兩下(返回鍵 = 取消)")
             CalibArt.STEP_DONE -> lines = listOf("檢測完成") +
-                    calItems.indices.map { calItems[it].name + " " + calItems[it].format.format(calVal[it]) } +
+                    calValues.indices.map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
                     listOf("拍盒子兩下儲存")
             else -> {
                 val item = calItems[step - 1]
-                lines = listOf("$step/4 ${item.name}", "頭往左或往右轉一點來調整", "調到${item.hint},拍兩下")
-                value = item.format.format(calVal[step - 1])
+                lines = listOf("$step/${calItems.size} ${item.title}", "頭往左或往右轉一點來調整", "調到${item.hint},拍兩下")
+                val v = calValues[item.value]
+                value = v.format.format(calVal[item.value])
             }
         }
         val aspect = if (step == CalibArt.STEP_FRAME) pageW.toFloat() / pageH.coerceAtLeast(1) else renderer.eyeAspect()

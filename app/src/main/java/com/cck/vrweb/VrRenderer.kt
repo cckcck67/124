@@ -259,6 +259,7 @@ class VrRenderer(
     // VR 檢測:畫檢測圖(CalibArt)取代網頁;calibFrame = 用平面模式的畫面大小 / 高低(量畫面大小用)
     @Volatile var calib = false
     @Volatile var calibFrame = false
+    @Volatile var calibLine = false   // 畫面正中間的白線(把手機放正用,不受間距 / 空隙影響)
     @Volatile var showCursor = false
     @Volatile var showPanel = false
     @Volatile var cursorX = 0.5f    // 0~1,原始畫面座標
@@ -649,6 +650,12 @@ class VrRenderer(
                         (r[2] * z).toInt(), (r[3] * z).toInt())
                 } else GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
                 drawCalib(eye)
+                if (eye == 1 && calibLine) {
+                    GLES20.glScissor(viewW / 2 - 3, 0, 6, viewH)
+                    GLES20.glClearColor(1f, 1f, 1f, 1f)
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                    GLES20.glClearColor(0f, 0f, 0f, 1f)
+                }
                 continue
             }
 

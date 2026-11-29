@@ -9,12 +9,13 @@ import android.graphics.Paint
  * aspect = 單眼畫面的寬 / 高,畫的時候先把橫向壓回去,圓才會是圓的。
  */
 object CalibArt {
-    const val STEP_INTRO = 0
-    const val STEP_IPD = 1
-    const val STEP_LENS = 2
-    const val STEP_GAP = 3
-    const val STEP_FRAME = 4
-    const val STEP_DONE = 5
+    const val STEP_INTRO = 0    // 基準一:手機放正(畫面正中間的白線對準盒子中間)
+    const val STEP_COARSE = 1   // 基準二:左右間距粗調(兩個大框合成一個)
+    const val STEP_IPD = 2      // 左右間距細調(上下兩條線對成一直線)
+    const val STEP_LENS = 3
+    const val STEP_GAP = 4
+    const val STEP_FRAME = 5
+    const val STEP_DONE = 6
 
     const val HALF = 1024
     private const val C = HALF / 2f
@@ -47,17 +48,33 @@ object CalibArt {
 
     private fun drawEye(c: Canvas, step: Int, eye: Int, halfW: Float) {
         when (step) {
+            STEP_INTRO -> {
+                // 兩眼各自一個大字,確認左眼只看到「左」、右眼只看到「右」
+                text.textSize = 300f
+                text.color = if (eye == 0) 0xFF4F9BFF.toInt() else 0xFFFFA04F.toInt()
+                c.drawText(if (eye == 0) "左" else "右", C, 760f, text)
+            }
+            STEP_COARSE -> {
+                // 粗調:又大又粗的框,差很多時也看得出是兩個框
+                line.color = Hud.TEXT
+                line.strokeWidth = 26f
+                c.drawRect(C - 230f, C - 230f, C + 230f, C + 230f, line)
+                fill.color = 0xFFFF4040.toInt()
+                c.drawCircle(C, C, 40f, fill)
+            }
             STEP_IPD -> {
-                // 十字 + 同心圓:兩眼一樣,對得準時只看到一個清楚的十字
+                // 細調:同心圓和橫線兩眼都有(幫眼睛對在一起);
+                // 上面的黃線只給左眼、下面的只給右眼:間距對了,上下兩條線會對成一直線
                 line.color = Hud.LINE
                 line.strokeWidth = 4f
                 for (r in floatArrayOf(70f, 140f, 210f)) c.drawCircle(C, C, r, line)
                 line.color = Hud.TEXT
                 line.strokeWidth = 6f
                 c.drawLine(C - 230f, C, C + 230f, C, line)
-                c.drawLine(C, C - 230f, C, C + 230f, line)
-                fill.color = 0xFFFF4040.toInt()
-                c.drawCircle(C, C, 9f, fill)
+                line.color = 0xFFFFE040.toInt()
+                line.strokeWidth = 10f
+                if (eye == 0) c.drawLine(C, C - 200f, C, C - 20f, line)
+                else c.drawLine(C, C + 20f, C, C + 200f, line)
             }
             STEP_LENS -> {
                 // 整面格子線:鏡片校正對了,線都是直的
@@ -97,16 +114,17 @@ object CalibArt {
 
     private fun drawText(c: Canvas, step: Int, lines: List<String>, value: String) {
         if (lines.isEmpty()) return
-        val center = step == STEP_INTRO || step == STEP_DONE
+        val center = step == STEP_DONE
+        val intro = step == STEP_INTRO
         // 標題
         text.textSize = 64f
         text.color = Hud.BRIGHT
-        var y = if (center) 300f else 160f
+        var y = if (center) 300f else if (intro) 130f else 160f
         textBox(c, lines[0], y)
         // 說明
         text.textSize = 46f
         text.color = Hud.TEXT
-        y = if (center) 420f else 820f
+        y = if (center) 420f else if (intro) 215f else 820f
         for (s in lines.drop(1)) { textBox(c, s, y); y += 64f }
         if (value.isNotEmpty()) {
             text.textSize = 52f
