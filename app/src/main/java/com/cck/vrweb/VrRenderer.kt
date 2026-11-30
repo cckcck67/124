@@ -808,6 +808,15 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
+    /** 平面畫面(左右3D)單眼上下的視角(度):依 VR視野、畫面大小算,3D 立體頁的相機用這個,大小才會 1 比 1 */
+    fun flatVfovDeg(): Float {
+        val eyeW = viewW / 2f
+        val r = fitRect(eyeW, viewH.toFloat())
+        val ty = tan(Math.toRadians(fovDeg / 2.0)) / (eyeW / viewH.coerceAtLeast(1))
+        val frac = r[3] * zoom / viewH.coerceAtLeast(1)
+        return Math.toDegrees(2.0 * kotlin.math.atan(ty * frac)).toFloat()
+    }
+
     /**
      * 平面 2D:影片內容佔網頁的 cw × ch(比例)時,畫面大小要乘幾倍。
      * 檢測量到的「畫面大小」= 16:9 畫面四個角剛好看得到 → 看得到的範圍當成圓(鏡片視野),

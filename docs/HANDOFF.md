@@ -76,6 +76,11 @@
 - 2D 全螢幕影片:`VrRenderer.fitZoomFactor` 依影片內容比例算 `autoZoom`(乘在畫面大小上)
 - 左右3D(平面):每秒 `analyzeDepth` 把畫面縮成 320×90 讀回,`StereoDepth.farDisparity` 區塊比對取第 85 百分位當最遠景物,換算成 `autoIpd`(最多 ±0.05,每秒最多變 0.005)
 
+**3D 立體(試作)**(`assets/model.html`,`SCREEN_MODEL`)
+- three.js r147(非模組版,`assets/lib/`,CI 的語法檢查才看得到)、GLTFLoader 載入 `assets/models/woman_seated.glb`(CC BY,作者標示在頁面上與 `models/CREDITS.txt`)
+- VR:頁面自己畫左右兩半(每半用整頁比例的相機,App 的左右3D 會拉回原寬);App 強制左右3D、平面(curve 0)、不做自動深度;頭的方向用 `vrLook` 1 比 1 傳入;相機上下視角 = `VrRenderer.flatVfovDeg()`
+- 拍兩下 = `vrKnock`:人物距離 2 → 1.3 → 0.8 公尺(移動人物,不移動自己,較不暈)
+
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 
 **介面風格**(`Hud.kt`):深藍底、發光藍框、斜切角、線條圖示;全部靜止不動(避免頭暈)。對話框用 `res/values/themes.xml` 的 `HudDialog`;flight.html、start.html 用同樣的 CSS 顏色。

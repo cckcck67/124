@@ -67,12 +67,14 @@ class MainActivity : Activity(), SensorEventListener {
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
+        const val MODEL_URL = WebPresentation.APP_ORIGIN + "/assets/model.html"
 
         // 目前的功能畫面
         const val SCREEN_HOME = 0
         const val SCREEN_WEB = 1
         const val SCREEN_FLIGHT = 2
         const val SCREEN_VIDEO = 3
+        const val SCREEN_MODEL = 4   // 3D 立體(試作)
 
         const val REQ_PICK_VIDEO = 11
         const val REQ_YOUTUBE = 12
@@ -370,7 +372,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile("網頁瀏覽", "YouTube・各種網站", "globe", "01 // WEB", true) { goWeb() },
             tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "02 // FLIGHT", true) { goFlight() },
             tile("我的影片", "手機裡的 3D / 360 影片", "video", "03 // VIDEO", true) { showMyVideos() },
-            tile("編輯旅程", "即將推出", "pencil", "04 // LOCKED", false) { toast("編輯旅程還在規劃中,敬請期待") },
+            tile("3D 立體", "立體人物・試作", "cube", "04 // 3D", true) { goModel() },
         )
         for (r in 0 until 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -669,7 +671,7 @@ class MainActivity : Activity(), SensorEventListener {
                 presentation?.pauseAll()
                 saveWebUrl()
             }
-            SCREEN_FLIGHT, SCREEN_VIDEO -> loadInWeb("about:blank")
+            SCREEN_FLIGHT, SCREEN_VIDEO, SCREEN_MODEL -> loadInWeb("about:blank")
         }
         screen = SCREEN_HOME
         subScreen = false
@@ -707,6 +709,22 @@ class MainActivity : Activity(), SensorEventListener {
         applySettings()
         loadInWeb(FLIGHT_URL)
         updateTopBar()
+    }
+
+    /** 3D 立體(試作):網頁自己畫左右兩眼,VR 用左右3D 模式、轉頭 1 比 1 */
+    private fun goModel() {
+        screen = SCREEN_MODEL
+        subScreen = false
+        showOverlay(null)
+        titleLabel.text = "3D 立體(試作)"
+        menu.buttons = VrMenu.MODEL_BUTTONS
+        applySettings()
+        loadInWeb(MODEL_URL)
+        updateTopBar()
+    }
+
+    private fun sendModelConfig() {
+        if (screen == SCREEN_MODEL) presentation?.run("window.vrModelConfig&&vrModelConfig($vrMode,${renderer.flatVfovDeg()})")
     }
 
     private fun playVideo(uri: Uri, name: String) {
@@ -1328,7 +1346,8 @@ class MainActivity : Activity(), SensorEventListener {
             if (!ticking) return
             val p = presentation
             if (p != null) {
-                if (screen == SCREEN_FLIGHT) sendFlightConfig()   // 飛行速度 / 高度(網頁重新載入後也要再給)
+                if (screen == SCREEN_FLIGHT) sendFlightConfig()
+                sendModelConfig()   // 3D 立體:VR 開關、相機視角(網頁重新載入後也要再給)   // 飛行速度 / 高度(網頁重新載入後也要再給)
                 if (vrMode && !menuOpen && !calibrating) checkVideoEnd()          // 影片播完:跳出重播 / 回到網頁 / 離開 VR
                 if (!vrMode && screen == SCREEN_WEB) {
                     // 網頁捲到最上面才顯示網址列
@@ -1341,7 +1360,7 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
-                if (vrMode && !calibrating) autoAdjust(p)
+                if (vrMode && !calibrating && screen != SCREEN_MODEL) autoAdjust(p)
                 if (renderer.vrMode && renderer.mode != VrRenderer.MODE_2D) {
                     // 找出影片在網頁中的位置,VR 畫面只取影片本身
                     // YouTube 環顧:取整個播放器(畫面由 YouTube 自己轉好)
@@ -1402,7 +1421,7 @@ class MainActivity : Activity(), SensorEventListener {
             handler.post { applySettings() }
         }
         endShown = false
-        presentation?.endGuard(on && screen != SCREEN_FLIGHT)
+        presentation?.endGuard(on && screen != SCREEN_FLIGHT && screen != SCREEN_MODEL)
         vrMode = on
         renderer.vrMode = on
         renderer.showCursor = false
@@ -1414,6 +1433,7 @@ class MainActivity : Activity(), SensorEventListener {
         updateTopBar()
         menu.buttons = when (screen) {
             SCREEN_FLIGHT -> VrMenu.FLIGHT_BUTTONS
+            SCREEN_MODEL -> VrMenu.MODEL_BUTTONS
             SCREEN_WEB -> VrMenu.WEB_VIDEO_BUTTONS
             else -> VrMenu.VIDEO_BUTTONS
         }
@@ -1458,6 +1478,13 @@ class MainActivity : Activity(), SensorEventListener {
      */
     private fun autoDetectMode() {
         val p = presentation ?: return
+        // 3D 立體:網頁畫好左右兩眼 → 左右3D,一律平面(不用曲面)
+        if (screen == SCREEN_MODEL) {
+            if (renderer.mode != VrRenderer.MODE_SBS) setMode(VrRenderer.MODE_SBS)
+            renderer.curve = 0f
+            sendModelConfig()
+            return
+        }
         // 空中遊覽:轉頭控制 3D 地圖看的方向(用環顧模式,整頁顯示)
         if (screen == SCREEN_FLIGHT) {
             if (renderer.mode != VrRenderer.MODE_YT) setMode(VrRenderer.MODE_YT)
@@ -1816,7 +1843,7 @@ class MainActivity : Activity(), SensorEventListener {
         lastAz = az
         if (calibrating) { calibTick(az, down); return@Runnable }
         // 面板打開時畫面不動,紅點才不會因為網頁忙著轉畫面而亂飄
-        if (renderer.mode == VrRenderer.MODE_YT && !menuOpen) youtubeLook(az, down)
+        if ((renderer.mode == VrRenderer.MODE_YT || screen == SCREEN_MODEL) && !menuOpen) youtubeLook(az, down)
 
         // ---- 影片播完的選單:不用低頭,紅點跟著頭在選單上移動 ----
         if (menuOpen && menu.endPage) {
@@ -2052,7 +2079,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (uv[0] in 0f..1f && uv[1] in 0f..1f) p.tap(uv[0] * pageW, uv[1] * pageH)
             return
         }
-        if (screen == SCREEN_FLIGHT) { p.run("window.vrKnock&&vrKnock()"); return }   // 空中遊覽 / 街景:轉身或前進
+        if (screen == SCREEN_FLIGHT || screen == SCREEN_MODEL) { p.run("window.vrKnock&&vrKnock()"); return }   // 空中遊覽 / 街景:轉身或前進
         if (screen == SCREEN_WEB || screen == SCREEN_VIDEO) p.togglePlay()   // 看影片時:播放 / 暫停
     }
 
@@ -2074,8 +2101,10 @@ class MainActivity : Activity(), SensorEventListener {
         val now = SystemClock.uptimeMillis()
         if (now - lastYtAt < 33) return
         // 空中遊覽:頭轉的角度 × 轉頭比例 = 地圖看的方向
-        val right = Math.toDegrees(az.toDouble()).toFloat() * flyGain
-        val up = (-Math.toDegrees(down.toDouble()).toFloat() * flyGain).coerceIn(-89f, 89f)
+        // 3D 立體:頭轉多少畫面就轉多少(1 比 1,才不會暈);空中遊覽可調比例
+        val gain = if (screen == SCREEN_MODEL) 1f else flyGain
+        val right = Math.toDegrees(az.toDouble()).toFloat() * gain
+        val up = (-Math.toDegrees(down.toDouble()).toFloat() * gain).coerceIn(-89f, 89f)
         if (abs(right - lastYtYaw) < 0.2f && abs(up - lastYtPitch) < 0.2f) return
         lastYtAt = now
         lastYtYaw = right
@@ -2568,6 +2597,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun pollStatus() {
         lastStatusPoll = SystemClock.uptimeMillis()
+        if (screen == SCREEN_MODEL) {
+            menu.hasVideo = false
+            menu.infoText = "3D 立體(試作):拍盒子兩下 = 人物靠近 / 退後"
+            redrawPanel(force = true)
+            return
+        }
         if (screen == SCREEN_FLIGHT) {
             presentation?.run("(window.vrFlightState?vrFlightState():null)") { r ->
                 val o = try { if (r == null || r == "null") null else org.json.JSONObject(r) } catch (e: Exception) { null }

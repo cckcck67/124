@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>3D 立體</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #050d1a; color: #eefaff;
+    font-family: sans-serif; touch-action: none; }
+  canvas { display: block; }
+  #info { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px 12px; font-size: 12px;
+    color: #6fb2e6; background: rgba(5, 13, 26, 0.7); }
+  #msg { position: fixed; left: 0; right: 0; top: 40%; text-align: center; font-size: 18px; color: #7fecff; }
+  .vr #info, .vr #msg { display: none; }
+</style>
+</head>
+<body>
+<div id="msg">載入中…</div>
+<div id="info">手指拖動 = 看四周・點兩下 = 人物靠近 / 退後<br>模型:Woman Seated V13,作者 Fadly.W(ART &amp; MODELING),CC BY 4.0</div>
+<script src="lib/three.min.js"></script>
+<script src="lib/GLTFLoader.js"></script>
+<script>
+// 3D 立體測試:左右兩眼用兩台相機(相距 6.4 公分)各畫一半,App 用「左右3D」模式分給兩眼。
+// 頭的方向由 App 傳進來(vrLook),1 比 1 跟著轉;拍盒子兩下(vrKnock)人物慢慢靠近 / 退後。
+(function () {
+  var EYE_SEP = 0.064;      // 兩眼距離(公尺)
+  var EYE_H = 1.15;         // 坐著時眼睛高度
+  var DISTANCES = [2.0, 1.3, 0.8];   // 人物距離(公尺),拍兩下輪流
+  var MODEL_URL = 'models/woman_seated.glb';
+  var MODEL_H = 1.25;       // 坐著的人大約多高
+
+  var vr = false;
+  var vfov = 60;            // 單眼畫面上下的視角(App 依 VR 視野和畫面大小算好傳進來)
+  var yaw = 0, pitch = 0;   // 度;右 / 上為正
+
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  document.body.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a1c33);
+  scene.fog = new THREE.Fog(0x0a1c33, 8, 30);
+  scene.add(new THREE.HemisphereLight(0xdfefff, 0x203040, 0.9));
+  var sun = new THREE.DirectionalLight(0xffffff, 0.6);
+  sun.position.set(2, 4, 3);
+  scene.add(sun);
+
+  // 地面格子:每 0.5 公尺一格,幫眼睛判斷遠近
+  var grid = new THREE.GridHelper(40, 80, 0x2fa8ff, 0x16406a);
+  scene.add(grid);
+
+  // 不同距離的柱子(1、2、4、8 公尺,左右兩側),測試遠近的立體感
+  var pillarMat = new THREE.MeshStandardMaterial({ color: 0x4f9bff, roughness: 0.6 });
+  [[-1.2, 1], [1.2, 2], [-2.0, 4], [2.6, 8]].forEach(function (p) {
+    var m = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.2, 24), pillarMat);
+    m.position.set(p[0], 1.1, -p[1]);
+    scene.add(m);
+  });
+
+  // 人物放在這個節點上,靠近 / 退後只移動它(自己不動,比較不會暈)
+  var stage = new THREE.Group();
+  scene.add(stage);
+  var distIdx = 0;
+  var dist = DISTANCES[0], distFrom = dist, distTo = dist, distT = 1;
+  stage.position.set(0, 0, -dist);
+
+  // 還沒有模型時的替代物:一顆球和一個方塊,一樣可以看立體感
+  var fallback = new THREE.Group();
+  var ball = new THREE.Mesh(new THREE.SphereGeometry(0.25, 32, 24),
+    new THREE.MeshStandardMaterial({ color: 0xff6040, roughness: 0.4 }));
+  ball.position.set(0, 1.0, 0);
+  var box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5),
+    new THREE.MeshStandardMaterial({ color: 0x4cff9a, roughness: 0.5 }));
+  box.position.set(0, 0.25, 0);
+  fallback.add(ball, box);
+  stage.add(fallback);
+
+  var msg = document.getElementById('msg');
+  new THREE.GLTFLoader().load(MODEL_URL, function (gltf) {
+    var model = gltf.scene;
+    // 依模型大小縮放到坐著的人的高度,放在地上、置中
+    var b = new THREE.Box3().setFromObject(model);
+    var size = b.getSize(new THREE.Vector3());
+    var s = MODEL_H / Math.max(size.y, 1e-6);
+    model.scale.setScalar(s);
+    b = new THREE.Box3().setFromObject(model);
+    var c = b.getCenter(new THREE.Vector3());
+    model.position.x -= c.x;
+    model.position.z -= c.z;
+    model.position.y -= b.min.y;
+    stage.remove(fallback);
+    stage.add(model);
+    msg.textContent = '';
+  }, undefined, function () {
+    msg.textContent = '(還沒有人物模型,先用球和方塊測試立體感)';
+  });
+
+  // 頭:兩台相機掛在頭上,左右各偏半個眼距
+  var head = new THREE.Object3D();
+  head.position.set(0, EYE_H, 0);
+  scene.add(head);
+  var camL = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
+  var camR = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
+  var camM = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
+  camL.position.x = -EYE_SEP / 2;
+  camR.position.x = EYE_SEP / 2;
+  head.add(camL, camR, camM);
+
+  function resize() {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // App 呼叫:VR 中頭的方向(度)
+  window.vrLook = function (right, up) { yaw = right; pitch = up; };
+  // App 呼叫:是否在 VR、單眼上下視角
+  window.vrModelConfig = function (isVr, fov) {
+    vr = !!isVr;
+    if (fov > 10 && fov < 170) vfov = fov;
+    document.body.className = vr ? 'vr' : '';
+  };
+  // App 呼叫:拍盒子兩下 → 人物換下一個距離(2.5 秒慢慢移過去)
+  window.vrKnock = function () {
+    distIdx = (distIdx + 1) % DISTANCES.length;
+    distFrom = dist; distTo = DISTANCES[distIdx]; distT = 0;
+  };
+
+  // 2D:手指拖動看四周,點兩下換距離
+  var drag = null, lastTap = 0;
+  renderer.domElement.addEventListener('pointerdown', function (e) {
+    drag = { x: e.clientX, y: e.clientY, yaw: yaw, pitch: pitch };
+    var now = Date.now();
+    if (now - lastTap < 350) window.vrKnock();
+    lastTap = now;
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (!drag || vr) return;
+    var k = 90 / Math.max(window.innerHeight, 1);
+    yaw = drag.yaw - (e.clientX - drag.x) * k;
+    pitch = Math.max(-80, Math.min(80, drag.pitch + (e.clientY - drag.y) * k));
+  });
+  window.addEventListener('pointerup', function () { drag = null; });
+
+  var DEG = Math.PI / 180;
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (distT < 1) {
+      distT = Math.min(1, distT + dt / 2.5);
+      var e = distT * distT * (3 - 2 * distT);   // 慢慢開始、慢慢停
+      dist = distFrom + (distTo - distFrom) * e;
+      stage.position.z = -dist;
+    }
+    head.rotation.set(pitch * DEG, -yaw * DEG, 0, 'YXZ');
+    var w = window.innerWidth, h = window.innerHeight;
+    if (vr) {
+      // 左右各畫一半;相機比例用整個畫面,App 會把每一半拉回原本的寬度
+      [camL, camR].forEach(function (cam) { cam.fov = vfov; cam.aspect = w / h; cam.updateProjectionMatrix(); });
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, w / 2, h); renderer.setScissor(0, 0, w / 2, h);
+      renderer.render(scene, camL);
+      renderer.setViewport(w / 2, 0, w / 2, h); renderer.setScissor(w / 2, 0, w / 2, h);
+      renderer.render(scene, camR);
+      renderer.setScissorTest(false);
+    } else {
+      camM.fov = 60; camM.aspect = w / h; camM.updateProjectionMatrix();
+      renderer.setViewport(0, 0, w, h);
+      renderer.render(scene, camM);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

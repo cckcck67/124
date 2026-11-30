@@ -78,6 +78,12 @@ object Hud {
                 p.addRoundRect(r(6f, 14f, 58f, 50f), 3f, 3f, Path.Direction.CW)
                 p.moveTo(27f, 24f); p.lineTo(27f, 40f); p.lineTo(40f, 32f); p.close()
             }
+            "cube" -> {      // 立方體(3D 立體)
+                p.moveTo(32f, 6f); p.lineTo(55f, 18f); p.lineTo(55f, 46f); p.lineTo(32f, 58f)
+                p.lineTo(9f, 46f); p.lineTo(9f, 18f); p.close()
+                p.moveTo(9f, 18f); p.lineTo(32f, 30f); p.lineTo(55f, 18f)
+                p.moveTo(32f, 30f); p.lineTo(32f, 58f)
+            }
             "pencil" -> {
                 p.moveTo(12f, 52f); p.lineTo(18f, 36f); p.lineTo(44f, 10f); p.lineTo(54f, 20f)
                 p.lineTo(28f, 46f); p.close()
