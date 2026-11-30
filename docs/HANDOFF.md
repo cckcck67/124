@@ -12,6 +12,7 @@
 ## 2. 版本與發佈流程
 - **1.0 自用完整版**:標籤 `v1.0`,已定版,不再修改
 - **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。目前最新 **2.0.115**(之後的版本見 VERSIONS.md 最後一筆)
+- **只有 `main` 和 `claude/vr-app-generation-vxzej7` 會發佈到 Releases**(build.yml 的 `if:`);其他分支只編譯測試。曾經有別的專案分支(LINE 訂餐機器人)從舊版分出去、push 後發佈成 2.0.127,把手機蓋回舊版
 - 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push → 開 PR 合併到 `main`
   → GitHub Actions 編譯、跑啟動測試和 `tools/check_pages.py` → 發佈到 Releases 的 `latest`(VrWebPlayer.apk + version.json)
   → 手機上的 App 自動檢查到新版,詢問是否更新
@@ -68,7 +69,7 @@
 - 開始前輸入 VR 盒子的鏡片中心距離(公釐,`lensMm`),`ipdForLens` 依螢幕實際尺寸換算左右間距(兩眼畫面中心距離 = 鏡片距離)
   - 使用者的盒子:鏡片約 68mm、沒有 QR Code、磁鐵環感應不到(不做磁鐵點選)
   - 舊的「兩眼一起看」間距檢測會被眼睛自動對焦騙(曾量出 -0.164 ≈ 50mm),已改成只用左眼看格子左右對稱
-- 步驟:放正手機(中間白線)→ 左右間距(只給左眼)→ 鏡片校正 `k` → 中間空隙 `gapFlat/gapSphere` → VR視野 `fov`(180 度球面圖上一排一樣大的紅圓,抬頭 / 低頭調)→ 畫面大小 `zoom`
+- 步驟:放正手機(中間白線)→ 左右間距(只給左眼)→ 鏡片校正 `k` → 中間空隙 `gapFlat/gapSphere` → 畫面大小 `zoom`(「VR視野」一排紅圓的測試使用者看不出差別,已拿掉,程式還留著 `STEP_FOV`)
 - 存檔時清掉 `m模式_ipd/gap/zoom/fov` 與 `fly_*`;頭轉超過 5 度開始調、25 度最快;拍兩下或點螢幕 = 下一步;返回鍵 = 取消
 
 **依影片自動調整**(MainActivity `autoAdjust`,設定 `autoAdjust` 預設開)

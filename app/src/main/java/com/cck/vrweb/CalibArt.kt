@@ -13,9 +13,9 @@ object CalibArt {
     const val STEP_SYM = 1      // 左右間距確認:只給左眼看格子,左右對稱 = 畫面中心對準鏡片中心
     const val STEP_LENS = 2
     const val STEP_GAP = 3
-    const val STEP_FOV = 4      // VR視野:一排一樣大的圓(球面,固定在空間中)
-    const val STEP_FRAME = 5
-    const val STEP_DONE = 6
+    const val STEP_FRAME = 4
+    const val STEP_DONE = 5
+    const val STEP_FOV = 99     // VR視野(一排一樣大的圓):看不出差別,目前不在流程裡
 
     const val HALF = 1024
     private const val C = HALF / 2f

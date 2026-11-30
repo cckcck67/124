@@ -2340,10 +2340,7 @@ class MainActivity : Activity(), SensorEventListener {
             "有橘色 → 頭往右轉(空隙加大)",
             "沒有橘色 → 頭往左轉(空隙縮小)",
             "調到剛好看不到橘色,拍兩下")),
-        CalItem("VR視野", 4, "", 12f, listOf(
-            "頭不動,只用眼睛看兩旁的紅圓",
-            "兩旁比中間大 → 抬頭一下;比中間小 → 低頭一下",
-            "回到正前方比較,一樣大就拍兩下"), pitch = true),
+        // VR視野(一排紅圓)使用者看不出差別,已從流程拿掉;要恢復就把 STEP_FOV 和這一項加回來
         CalItem("畫面大小", 3, "四個紅色的角剛好都看得到", 0.25f),
     )
 
@@ -2369,15 +2366,19 @@ class MainActivity : Activity(), SensorEventListener {
     /** 先問 VR 盒子的鏡片距離(用尺量兩個鏡片中心),再開始檢測 */
     private fun startCalibration() {
         val input = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 22f
+            hint = "例如 68"
             setText(prefs.getFloat("lensMm", 63f).let { if (it % 1f == 0f) it.toInt().toString() else it.toString() })
-            setTextColor(Hud.TEXT)
             selectAll()
         }
+        // 外面包一層留邊(直接放進對話框時,輸入框會被擠到看不見)
+        val box = FrameLayout(this).apply { setPadding(48, 24, 48, 0); addView(input) }
         val dlg = AlertDialog.Builder(this)
             .setTitle("VR 盒子的鏡片距離(公釐)")
             .setMessage("用尺量兩個鏡片「中心到中心」的距離,例如 68。\n不知道就用 63(一般盒子)。")
-            .setView(input)
+            .setView(box)
             .setPositiveButton("開始檢測") { _, _ ->
                 val mm = input.text.toString().toFloatOrNull()?.coerceIn(45f, 85f) ?: 63f
                 prefs.edit().putFloat("lensMm", mm).apply()
@@ -2412,14 +2413,13 @@ class MainActivity : Activity(), SensorEventListener {
         if (save) {
             val e = prefs.edit()
             // 各模式(和空中遊覽)個別存過的間距 / 空隙 / 大小 / 視野清掉,改用檢測的結果
-            val own = Regex("^(m\\d+|fly)_(ipd|gap|zoom|fov)$")
+            val own = Regex("^(m\\d+|fly)_(ipd|gap|zoom)$")
             for (k in prefs.all.keys) if (own.matches(k)) e.remove(k)
             e.putFloat("ipd2", calVal[0])
                 .putFloat("k", calVal[1])
                 .putFloat("gapFlat", calVal[2])
                 .putFloat("gapSphere", calVal[2])
                 .putFloat("zoom", calVal[3])
-                .putFloat("fov", calVal[4])
                 .putBoolean("calibrated", true)
                 .apply()
         }
@@ -2502,7 +2502,7 @@ class MainActivity : Activity(), SensorEventListener {
                 "左眼只看到「左」、右眼只看到「右」",
                 "放好後拍盒子兩下(返回鍵 = 取消)")
             CalibArt.STEP_DONE -> lines = listOf("檢測完成") +
-                    calValues.indices.map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
+                    (0..3).map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
                     listOf("拍盒子兩下儲存")
             else -> {
                 val item = calItems[step - 1]
