@@ -54,7 +54,8 @@ class Updater(private val activity: Activity, private val onDialogClosed: () -> 
     fun check(manual: Boolean = false) {
         Thread {
             try {
-                val json = JSONObject(download(VERSION_URL).toString(Charsets.UTF_8))
+                // 網址加上時間,避免拿到下載伺服器暫存的舊版本資訊
+                val json = JSONObject(download(VERSION_URL + "?t=" + System.currentTimeMillis()).toString(Charsets.UTF_8))
                 val code = json.optLong("code")
                 val name = json.optString("name")
                 if (code > currentVersion()) main.post { ask(name) }
@@ -168,6 +169,8 @@ class Updater(private val activity: Activity, private val onDialogClosed: () -> 
         repeat(5) {
             val conn = target.openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.setRequestProperty("Cache-Control", "no-cache")
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
             val codeHttp = conn.responseCode
