@@ -11,12 +11,14 @@
 
 ## 2. 版本與發佈流程
 - **1.0 自用完整版**:標籤 `v1.0`,已定版,不再修改
-- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。目前最新 **2.0.115**(之後的版本見 VERSIONS.md 最後一筆)
+- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12 暫停時最新 **2.0.146**(之後的版本見 VERSIONS.md 最後一筆)
 - **只有 `main` 和 `claude/vr-app-generation-vxzej7` 會發佈到 Releases**(build.yml 的 `if:`);其他分支只編譯測試。曾經有別的專案分支(LINE 訂餐機器人)從舊版分出去、push 後發佈成 2.0.127,把手機蓋回舊版
-- 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push → 開 PR 合併到 `main`
+- 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push(這個分支本身就會發佈,不必開 PR;使用者沒要求不要開 PR)
   → GitHub Actions 編譯、跑啟動測試和 `tools/check_pages.py` → 發佈到 Releases 的 `latest`(VrWebPlayer.apk + version.json)
   → 手機上的 App 自動檢查到新版,詢問是否更新
 - **Google 金鑰絕對不能放進 GitHub**:只存在手機的設定(prefs `mapsKey`)
+- **Gemini 金鑰**(電影院陪看用)也一樣:使用者在 App 設定輸入,只存在手機(prefs),不要在對話裡要金鑰
+- 確認 CI:`gh api repos/cckcck67/124/commits/<sha>/check-runs`;發佈版本名:`gh api repos/cckcck67/124/releases/tags/latest --jq .name`
 - `chat/` 資料夾是另一個 App(整人聊天),不是這個專案,不要動
 
 ## 3. 架構與檔案
@@ -76,14 +78,17 @@
 - 2D 全螢幕影片:`VrRenderer.fitZoomFactor` 依影片內容比例算 `autoZoom`(乘在畫面大小上)
 - 左右3D(平面):每秒 `analyzeDepth` 把畫面縮成 320×90 讀回,`StereoDepth.farDisparity` 區塊比對取第 85 百分位當最遠景物,換算成 `autoIpd`(最多 ±0.05,每秒最多變 0.005)
 
-**和小慧聊天(已移除)**:3D 人物(TalkingHead)+ Gemini 對話的試作(程式在 git 紀錄 d29f9bf~bfcc549 的 `assets/chat.html`)。對話和語音都順,但人物只會小幅動、像放動畫,使用者覺得 3D 人物沒多大用處 → 改成電影院陪看。學到的:Gemini 免費方案用穩定版 lite 模型 + 關掉思考才會快(約 3 秒);語音合成不要加風格指示
-
-**電影院陪看(小慧)**(`CinemaMate.kt`,電影院模式 + 網頁瀏覽 / 我的影片 + VR)
-- 角色:小慧是女朋友(30 多歲、叫「哥」),和「和小慧聊天」的女兒設定不同,記憶分開存(prefs `gf_history` / `gf_facts`)
-- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 200 字幕在她頭上方、下 800 人物),`FS_CURVE` 依經緯度貼在左邊隔壁(`compRect` 經度 -80 度),`compNear` 讓兩眼有視差(約 0.75 公尺);圖片在 `assets/companion/0~2.png`(暫用 3D 人物畫的半身照;全身照看起來很遠,要用半身),自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周去掉單色背景)
-- 操作:看向左邊(`lastAz < -0.45`)拍兩下 = `talk()`;她說話時拍兩下 = 停;語音辨識結果依畫面分給聊天頁或陪看(`heardText` / `listenEnd`)
-- Gemini 呼叫邏輯和 chat.html 相同(lite 優先、少思考寫法依序試),但用 Kotlin 寫(電影院是 App 自己畫的,不是網頁);語音 AudioTrack 播放;影片音量用 JS 設 `video.volume`(0.2 / 1.0)
-- 只告訴她影片標題和播放時間,不送畫面(使用者擔心免費額度)
+**電影院陪看(小慧)**(`CinemaMate.kt`;電影院模式 `MODE_CURVE` + 網頁瀏覽 / 我的影片 + VR 時顯示,MainActivity `updateCompanion`)
+- 角色:小慧是女朋友(30 多歲、叫「哥」),話題是回憶、家常、出遊;每次回 1~2 句、40 字內。記憶存在 prefs `gf_history`(最近 20 句)、`gf_facts`(最多 40 條),設定裡可清除
+- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 200 字幕在她頭上方、下 800 人物,貼齊下緣),`FS_CURVE` 依經緯度貼在空間中(`compRect` = 中心經度、中心緯度、半寬、半高,弧度),`compNear` 讓兩眼有視差(0.043 ≈ 0.75 公尺)
+- **位置可自己調**:設定「小慧的大小和位置」→ prefs `compSize`(50~200%,也乘在 `compNear`,越大越近)、`compUp`(±20 度)、`compAngle`(左邊 40~100 度,預設 80);`CinemaMate.applyPlacement` 換算成 `compRect`(放大時以下緣為準)。原因:不同照片的距離感不同,使用者不想一直請你改數字
+- 圖片:內建 `assets/companion/0~2.png`(用 3D 人物畫的半身暫用圖;全身照看起來很遠);自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周 flood fill 去掉單色背景,最多 6 張,每 25 秒換姿勢);載入時 `cropToPerson` 切掉透明空白,讓不同照片大小一致。使用者用過網路上的真人照片,已提醒肖像權,建議 AI 生成
+- 操作:看向左邊(`lastAz < -0.45`)或她正在聽 / 說時拍兩下 = `talk()`;說話時拍兩下 = 停。語音辨識 zh-TW;辨識開始的「嗶」聲用靜音 0.8 秒蓋掉(`muteBeep`);最後一句後再等 2.5 秒(`MORE_MS`)才送出,讓長輩停頓不會被切斷
+- Gemini(REST,免費方案):列出模型,文字用穩定版 flash、**lite 優先**;「少思考」寫法依序試(minimal → low → budget 0 → 不帶),成功的記在 `gfThink_模型`;每次 15 秒逾時,503 / 429 / 404 換下一個。回覆約 3 秒
+- 語音:Gemini TTS 模型(flash 優先、**記住上次成功的** `gfTtsModel`,最多試 3 個、各 15 秒),24kHz PCM 用 AudioTrack 播;切掉結尾底噪(避免沙沙聲)、頭尾淡入淡出;**只送要唸的文字**(加風格指示會被唸出來)。失敗才用手機 TTS,字幕會加「(這句是手機語音)」。聲音 6 選 1(`gfVoice`,設定「小慧的聲音」可試聽)
+- 說話時影片音量用 JS 設 `video.volume` 0.2,說完回 1.0
+- 只告訴她影片標題和播放時間,**不送畫面**(使用者擔心免費額度)
+- 使用者 2026-12 說「先暫定這樣,告一段落」:等他實際用一陣子再回報(位置、聲音、雜音)
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 
@@ -99,6 +104,7 @@
 - **預先下載 3D 地圖 / 街景到手機**:Google 使用條款禁止預先下載與儲存,不做;只使用瀏覽器一般的暫存
 - **凝視地面前進(黃色箭頭)**:使用者要求刪除
 - **健身教練(長輩坐著做頸部伸展)**:試作過(2.0.133,程式在 git 紀錄 46a2382)。教練坐在前方示範、量頭的轉動才數下一下、中文語音朗讀,都運作順暢;但戴著 VR 盒子做頭部運動太重、不適合,而且只量得到頭,互動感和看影片差不多 → 取消。心得:手機 VR 適合坐著、頭小幅轉動、慢慢看的體驗
+- **和小慧聊天(首頁第 4 格,3D 人物 TalkingHead + Gemini)**:2.0.144 移除,程式在 commit f2ec7e7 的前一版(`git show f2ec7e7~1:app/src/main/assets/chat.html`)。對話和語音都順,但 3D 人物只會小幅動、像放動畫,使用者覺得沒用 → 改成電影院陪看。另外試過 Meshy / Mixamo / Sketchfab 的 3D 人物,對使用者太難操作
 - **擷取 YouTube App 畫面放進自己的 VR**:延遲大、容易暈,而且 YouTube App 本身就有 VR 模式,不做
 
 ## 6. Google 地圖金鑰與費用
@@ -114,6 +120,7 @@
 - 語音指令(固定指令:前進、停、迴轉、起飛、降落):要麥克風權限、耗電;建議「拍盒子後開始聽一句」,尚未做
 - 電影院的「鏡面補邊」:使用者說再看看,尚未決定
 - 首頁「編輯旅程」(自己拍的旅行影片 + 註解):只留位置,尚未做
+- 小慧:如果使用者覺得設定頁調位置不方便,可做「戴著盒子拍盒子調大小」;語音結尾雜音偶爾還有(已切尾端底噪)
 - 上架 Google Play 前必須處理的事:見 [VERSIONS.md](VERSIONS.md) 最後一段
 
 ## 8. 開發時的檢查方式
