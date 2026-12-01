@@ -99,7 +99,10 @@ class CinemaMate(
 
     private fun wrap(t: String, maxW: Float): List<String> {
         val out = ArrayList<String>(); var cur = ""
-        for (ch in t) { if (textPaint.measureText(cur + ch) > maxW) { out.add(cur); cur = "$ch" } else cur += ch }
+        for (ch in t) {
+            if (ch == '\n') { out.add(cur); cur = ""; continue }
+            if (textPaint.measureText(cur + ch) > maxW) { out.add(cur); cur = "$ch" } else cur += ch
+        }
         if (cur.isNotEmpty()) out.add(cur)
         return out
     }
@@ -284,7 +287,10 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         fun score(n: String) = (if (Regex("preview|exp").containsMatchIn(n)) 0f else 100f) + ver(n) * 10 + (if ("lite" in n) 3f else 0f)
         textModels = names.filter { Regex("gemini-.*flash").containsMatchIn(it) && !Regex("tts|image|audio|live|embed|thinking").containsMatchIn(it) }
             .sortedByDescending { score(it) }.ifEmpty { listOf("models/gemini-2.5-flash-lite", "models/gemini-2.5-flash") }
-        ttsModels = names.filter { "tts" in it }.sortedByDescending { score(it) }
+        // 語音模型:flash 優先(pro 免費方案沒有額度);上次成功的排第一(和之前聊天頁一樣)
+        val okTts = prefs.getString("gfTtsModel", "") ?: ""
+        ttsModels = names.filter { "tts" in it }
+            .sortedByDescending { score(it) + (if ("flash" in it) 50f else 0f) + (if (it == okTts) 1000f else 0f) }
     }
 
     /** 「少思考」的寫法依模型不同,依序試;接受的那一種記在 prefs(和網頁版分開存) */
@@ -349,7 +355,7 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
             val pcm = try { synth(reply) } catch (e: Exception) { null }
             main.post {
                 if (!speaking) return@post
-                if (pcm == null) { nativeSay(reply) { main.post { finishSpeaking() } }; return@post }
+                if (pcm == null) { setCaption("$reply\n(這句是手機語音)"); nativeSay(reply) { main.post { finishSpeaking() } }; return@post }
                 val (data, rate) = pcm
                 try {
                     val t = AudioTrack.Builder()
@@ -376,7 +382,12 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))))
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
                 .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice())))))
-        val res = callModels(ttsModels.take(2), body, false, 12000) ?: return null
+        var res: JSONObject? = null
+        for (m in ttsModels.take(3)) {
+            res = callModels(listOf(m), body, false, 15000)
+            if (res != null) { if (prefs.getString("gfTtsModel", "") != m) prefs.edit().putString("gfTtsModel", m).apply(); break }
+        }
+        if (res == null) return null
         val parts = res.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return null
         var inline: JSONObject? = null
         for (i in 0 until parts.length()) parts.optJSONObject(i)?.optJSONObject("inlineData")?.let { inline = it }
