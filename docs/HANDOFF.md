@@ -81,7 +81,7 @@
 - VR:頁面自己畫左右兩半(每半用整頁比例的相機,App 的左右3D 會拉回原寬);App 強制左右3D、平面(curve 0)、不做自動深度;頭的方向用 `vrLook` 1 比 1 傳入;相機上下視角 = `VrRenderer.flatVfovDeg()`
 - 人物固定在原點,自己(`rig`)繞著人物換位置;所有換位置都用淡黑(0.3 秒黑、換、0.4 秒亮),不做連續移動(會暈)
 - 拍兩下 = `vrKnock`,依頭的方向:左 / 右超過 25 度 = 繞 45 度;抬頭超過 20 度 = 換人物;正前方 = 機器人換動作(`ACTS`)/ 坐著的人換遠近
-- 人物:`models/robot.glb`(RobotExpressive,CC0,14 個動作 + 生氣 / 驚訝 / 難過表情)、`models/woman_seated.glb`(靜態掃描);真人要會動需要有骨架的模型(例如用 Mixamo 加骨架)
+- 人物(`CHARS`):`models/michelle.glb`(森巴舞)、`models/soldier.glb`(站 / 走 / 跑,`circle` = 繞半徑 1 公尺的圈)都是 Mixamo;michelle 的外框量不準,`byBones` 用骨架量身高;`models/robot.glb`(RobotExpressive,CC0,14 個動作 + 生氣 / 驚訝 / 難過表情)、`models/woman_seated.glb`(靜態掃描);真人要會動需要有骨架的模型(例如用 Mixamo 加骨架)
 - 地面用粗線貼圖:左右3D 時每眼畫面先壓成一半寬,細線(GridHelper)會消失
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
