@@ -87,6 +87,7 @@ class WebPresentation(
     /** 和小慧聊天:Gemini 金鑰、開始聽你說話、手機內建語音(Gemini 語音不能用時) */
     var geminiKey: () -> String = { "" }
     var onListen: () -> Unit = {}
+    var onCancelListen: () -> Unit = {}
     var onSpeak: (String, String) -> Unit = { _, _ -> }
     var onPageLog: (String) -> Unit = {}
 
@@ -97,6 +98,8 @@ class WebPresentation(
         fun geminiKey(): String = if (ours()) this@WebPresentation.geminiKey() else ""
         @android.webkit.JavascriptInterface
         fun listen() { if (ours()) onListen() }
+        @android.webkit.JavascriptInterface
+        fun cancelListen() { if (ours()) onCancelListen() }
         @android.webkit.JavascriptInterface
         fun say(text: String, id: String) { if (ours()) onSpeak(text.take(400), id.take(20)) }
         @android.webkit.JavascriptInterface

@@ -426,8 +426,21 @@ async function synth(text) {
       if (v >= 32768) v -= 65536;
       f[i] = v / 32768;
     }
-    const buf = th.audioCtx.createBuffer(1, n, rate);
-    buf.copyToChannel(f, 0);
+    // 結尾的底噪(像收音機的沙沙聲)切掉:從最後往前找到真正有聲音的地方,再留 0.15 秒
+    let end = n;
+    const win = Math.round(rate * 0.02);
+    while (end > win) {
+      let e = 0;
+      for (let i = end - win; i < end; i++) e += f[i] * f[i];
+      if (Math.sqrt(e / win) > 0.02) break;
+      end -= win;
+    }
+    end = Math.min(n, end + Math.round(rate * 0.15));
+    // 頭尾淡入淡出,避免「啪」一聲
+    const fade = Math.min(Math.round(rate * 0.03), end >> 2);
+    for (let i = 0; i < fade; i++) { f[i] *= i / fade; f[end - 1 - i] *= i / fade; }
+    const buf = th.audioCtx.createBuffer(1, Math.max(1, end), rate);
+    buf.copyToChannel(f.subarray(0, Math.max(1, end)), 0);
     return buf;
   } catch (e) { return null; }
 }
@@ -495,28 +508,48 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function resumeAudio() { try { if (th.audioCtx.state !== 'running') th.audioCtx.resume(); } catch (e) {} }
 
 // ---------------- 聽你說話(App 的語音辨識) ----------------
-let listening = false, quiet = 0, listenResolve = null;
-window.vrHeard = (text, final) => {
-  if (!final) { show('🎤 ' + text, '#b8f0ff'); return; }
+// 說話可以停頓:辨識出一段話後,再等 2.5 秒,這段時間繼續說就接在後面,沒有再說才送出
+const MORE_MS = 2500;
+let listening = false, quiet = 0, heard = '', moreTimer = 0, gotMore = false;
+function send() {
+  clearTimeout(moreTimer); moreTimer = 0;
   listening = false;
-  const f = listenResolve; listenResolve = null;
-  if (f) f(text);
+  const t = heard.trim(); heard = '';
+  if (t) { quiet = 0; turn(t); }
+}
+window.vrHeard = (text, final) => {
+  if (!listening) return;
+  if (!final) {
+    if (moreTimer && text) { gotMore = true; clearTimeout(moreTimer); moreTimer = 0; }   // 又開口了:繼續聽
+    show('🎤 ' + (heard ? heard + ' ' : '') + text, '#b8f0ff');
+    return;
+  }
+  if (text) heard += (heard ? ',' : '') + text;
+  if (!heard) { window.vrListenEnd('empty'); return; }
+  show('🎤 ' + heard + ' …', '#b8f0ff');
+  // 再聽一下,看還有沒有要說的
+  gotMore = false;
+  try { window.vrApp.listen(); } catch (e) {}
+  moreTimer = setTimeout(() => {
+    if (gotMore) return;
+    try { window.vrApp.cancelListen(); } catch (e) {}
+    send();
+  }, MORE_MS);
 };
 window.vrListenEnd = (reason) => {   // 沒聽到 / 錯誤
+  if (!listening) return;
+  if (heard) { send(); return; }   // 已經有說的話:送出
   listening = false;
-  const f = listenResolve; listenResolve = null;
-  if (f) f('');
+  clearTimeout(moreTimer); moreTimer = 0;
+  if (++quiet < 2) setTimeout(listen, 600);
+  else show(vr ? '(想說話時,拍兩下盒子)' : '(想說話時,按「說話」)');
 };
 function listen() {
   if (listening || speaking || busy) return;
   if (!window.vrApp) { show('(這裡不能用語音,請用下面打字)'); return; }
-  listening = true;
+  listening = true; heard = '';
   show('🎤 我在聽喔,哥你說…', '#b8f0ff');
-  new Promise(res => { listenResolve = res; window.vrApp.listen(); }).then(text => {
-    if (text && text.trim()) { quiet = 0; turn(text.trim()); }
-    else if (++quiet < 2) setTimeout(listen, 600);
-    else show(vr ? '(想說話時,拍兩下盒子)' : '(想說話時,按「說話」)');
-  });
+  window.vrApp.listen();
 }
 
 // ---------------- 一來一往 ----------------

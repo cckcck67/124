@@ -1112,7 +1112,22 @@ class MainActivity : Activity(), SensorEventListener {
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
             .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // 說話停頓久一點才算說完(有些手機的語音辨識會照做;網頁另外會再等 2.5 秒接著聽)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
+        muteBeep()
         try { r.startListening(i) } catch (e: Exception) { chatJs("window.vrListenEnd&&vrListenEnd('x')") }
+    }
+
+    /** 語音辨識開始時會「嗶」一聲(系統沒有開關):開始前把聲音靜音不到 1 秒,蓋掉提示音 */
+    private val beepStreams = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
+    private val unmuteBeep = Runnable {
+        for (s in beepStreams) try { audio.adjustStreamVolume(s, AudioManager.ADJUST_UNMUTE, 0) } catch (e: Exception) {}
+    }
+    private fun muteBeep() {
+        handler.removeCallbacks(unmuteBeep)
+        for (s in beepStreams) try { audio.adjustStreamVolume(s, AudioManager.ADJUST_MUTE, 0) } catch (e: Exception) {}
+        handler.postDelayed(unmuteBeep, 800)
     }
 
     private var tts: android.speech.tts.TextToSpeech? = null
@@ -1149,6 +1164,8 @@ class MainActivity : Activity(), SensorEventListener {
     private fun stopChatAudio() {
         tts?.stop()
         recognizer?.cancel()
+        handler.removeCallbacks(unmuteBeep)
+        unmuteBeep.run()   // 一定要恢復聲音
     }
 
     private fun askMapsKey() {
@@ -1379,6 +1396,7 @@ class MainActivity : Activity(), SensorEventListener {
             it.appKey = { prefs.getString("mapsKey", "") ?: "" }
             it.geminiKey = { prefs.getString("geminiKey", "") ?: "" }
             it.onListen = { handler.post { startListening() } }
+            it.onCancelListen = { handler.post { recognizer?.cancel() } }
             it.onSpeak = { t, id -> handler.post { speak(t, id) } }
             it.onPageLog = { msg -> handler.post { logEvent("內建網頁錯誤", msg) } }
             it.onAppCommand = { cmd ->
