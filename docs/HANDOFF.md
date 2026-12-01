@@ -84,12 +84,6 @@
 - 人物(`CHARS`):`models/michelle.glb`(森巴舞)、`models/soldier.glb`(站 / 走 / 跑,`circle` = 繞半徑 1 公尺的圈)都是 Mixamo;michelle 的外框量不準,`byBones` 用骨架量身高;`models/robot.glb`(RobotExpressive,CC0,14 個動作 + 生氣 / 驚訝 / 難過表情)、`models/woman_seated.glb`(靜態掃描);真人要會動需要有骨架的模型(例如用 Mixamo 加骨架)
 - 地面用粗線貼圖:左右3D 時每眼畫面先壓成一半寬,細線(GridHelper)會消失
 
-**健身教練**(`assets/coach.html`,`SCREEN_COACH`,和 3D 立體同樣是網頁自己畫左右兩眼 → `isStereoPage()`)
-- 教練 `models/xbot.glb`:骨架直接擺成坐姿(大腿 / 小腿各轉 90 度、髖部下移 50 公分、手放大腿),頭和脖子用程式轉動示範(鏡像)
-- App 傳 `vrLook(右轉, 抬頭, 歪頭)`(歪頭 = `sensorRoll`,右耳靠右肩為正);門檻:轉頭 30 度、低頭 22 度、抬頭 15 度、歪頭 15 度,停 0.6 秒才算;12 秒做不到就放寬 25%
-- 語音:網頁呼叫 `window.vrApp.say(文字, 編號)`(WebPresentation `AppBridge`,只接受 App 內建網址),MainActivity 用 TextToSpeech(zh-TW、語速 0.85)唸,唸完 `vrSaid(編號)`;沒有回報時網頁依字數估時間
-- 健身教練畫面坐姿低頭約 70 度才開面板(一般 50 度)
-
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 
 **介面風格**(`Hud.kt`):深藍底、發光藍框、斜切角、線條圖示;全部靜止不動(避免頭暈)。對話框用 `res/values/themes.xml` 的 `HudDialog`;flight.html、start.html 用同樣的 CSS 顏色。
@@ -103,6 +97,7 @@
 - **把街景的負片顏色改回正常**:那是 Google 對沒綁帳單的限制,改顏色等於繞過付費機制,違反使用條款,不做
 - **預先下載 3D 地圖 / 街景到手機**:Google 使用條款禁止預先下載與儲存,不做;只使用瀏覽器一般的暫存
 - **凝視地面前進(黃色箭頭)**:使用者要求刪除
+- **健身教練(長輩坐著做頸部伸展)**:試作過(2.0.133,程式在 git 紀錄 46a2382)。教練坐在前方示範、量頭的轉動才數下一下、中文語音朗讀,都運作順暢;但戴著 VR 盒子做頭部運動太重、不適合,而且只量得到頭,互動感和看影片差不多 → 取消。心得:手機 VR 適合坐著、頭小幅轉動、慢慢看的體驗
 - **擷取 YouTube App 畫面放進自己的 VR**:延遲大、容易暈,而且 YouTube App 本身就有 VR 模式,不做
 
 ## 6. Google 地圖金鑰與費用

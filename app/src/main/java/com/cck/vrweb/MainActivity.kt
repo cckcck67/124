@@ -68,7 +68,6 @@ class MainActivity : Activity(), SensorEventListener {
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
         const val MODEL_URL = WebPresentation.APP_ORIGIN + "/assets/model.html"
-        const val COACH_URL = WebPresentation.APP_ORIGIN + "/assets/coach.html"
 
         // 目前的功能畫面
         const val SCREEN_HOME = 0
@@ -76,7 +75,6 @@ class MainActivity : Activity(), SensorEventListener {
         const val SCREEN_FLIGHT = 2
         const val SCREEN_VIDEO = 3
         const val SCREEN_MODEL = 4   // 3D 立體(試作)
-        const val SCREEN_COACH = 5   // 健身教練(長輩坐著做的伸展)
 
         const val REQ_PICK_VIDEO = 11
         const val REQ_YOUTUBE = 12
@@ -376,10 +374,8 @@ class MainActivity : Activity(), SensorEventListener {
             tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "02 // FLIGHT", true) { goFlight() },
             tile("我的影片", "手機裡的 3D / 360 影片", "video", "03 // VIDEO", true) { showMyVideos() },
             tile("3D 立體", "會動的立體人物・試作", "cube", "04 // 3D", true) { goModel() },
-            tile("健身教練", "坐著做的伸展・語音帶做", "coach", "05 // COACH", true) { goCoach() },
-            tile("編輯旅程", "即將推出", "pencil", "06 // LOCKED", false) { toast("編輯旅程還在規劃中,敬請期待") },
         )
-        for (r in 0 until 3) {
+        for (r in 0 until 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (c in 0 until 2) {
                 row.addView(tiles[r * 2 + c], LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
@@ -676,7 +672,7 @@ class MainActivity : Activity(), SensorEventListener {
                 presentation?.pauseAll()
                 saveWebUrl()
             }
-            SCREEN_FLIGHT, SCREEN_VIDEO, SCREEN_MODEL, SCREEN_COACH -> { stopSpeech(); loadInWeb("about:blank") }
+            SCREEN_FLIGHT, SCREEN_VIDEO, SCREEN_MODEL -> loadInWeb("about:blank")
         }
         screen = SCREEN_HOME
         subScreen = false
@@ -728,55 +724,8 @@ class MainActivity : Activity(), SensorEventListener {
         updateTopBar()
     }
 
-    /** 網頁自己畫左右兩眼的頁面(3D 立體、健身教練) */
-    private fun isStereoPage() = screen == SCREEN_MODEL || screen == SCREEN_COACH
-
-    /** 健身教練:坐著做的頸部伸展,教練等你做到才數下一下,用語音帶做 */
-    private fun goCoach() {
-        screen = SCREEN_COACH
-        subScreen = false
-        showOverlay(null)
-        titleLabel.text = "健身教練"
-        menu.buttons = VrMenu.MODEL_BUTTONS
-        applySettings()
-        loadInWeb(COACH_URL)
-        updateTopBar()
-    }
-
-    // ---------------- 語音朗讀(健身教練) ----------------
-    private var tts: android.speech.tts.TextToSpeech? = null
-    private var ttsReady = false
-
-    /** 用手機內建的中文語音唸出來;唸完告訴網頁(window.vrSaid) */
-    private fun speak(text: String, id: String) {
-        val t = tts
-        if (t == null) {
-            tts = android.speech.tts.TextToSpeech(this) { status ->
-                ttsReady = status == android.speech.tts.TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    tts?.language = java.util.Locale.TAIWAN
-                    tts?.setSpeechRate(0.85f)   // 慢一點,長輩比較聽得清楚
-                    tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {}
-                        override fun onDone(utteranceId: String?) { said(utteranceId) }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) { said(utteranceId) }
-                    })
-                    speak(text, id)
-                } else logEvent("語音朗讀無法使用", "TextToSpeech 初始化失敗:$status")
-            }
-            return
-        }
-        if (!ttsReady) return
-        t.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, id)
-    }
-
-    private fun said(id: String?) {
-        val safe = id?.filter { it.isDigit() } ?: return
-        handler.post { presentation?.run("window.vrSaid&&vrSaid('$safe')") }
-    }
-
-    private fun stopSpeech() { tts?.stop() }
+    /** 網頁自己畫左右兩眼的頁面(3D 立體) */
+    private fun isStereoPage() = screen == SCREEN_MODEL
 
     private fun sendModelConfig() {
         if (isStereoPage()) presentation?.run("window.vrModelConfig&&vrModelConfig($vrMode,${renderer.flatVfovDeg()})")
@@ -1315,7 +1264,6 @@ class MainActivity : Activity(), SensorEventListener {
         virtualDisplay = vd
         presentation = WebPresentation(this, vd.display, pageW, pageH).also {
             it.appKey = { prefs.getString("mapsKey", "") ?: "" }
-            it.onSpeak = { t, id -> handler.post { speak(t, id) } }
             it.onAppCommand = { cmd ->
                 when (cmd) {
                     "key" -> askMapsKey()
@@ -1489,7 +1437,7 @@ class MainActivity : Activity(), SensorEventListener {
         updateTopBar()
         menu.buttons = when (screen) {
             SCREEN_FLIGHT -> VrMenu.FLIGHT_BUTTONS
-            SCREEN_MODEL, SCREEN_COACH -> VrMenu.MODEL_BUTTONS
+            SCREEN_MODEL -> VrMenu.MODEL_BUTTONS
             SCREEN_WEB -> VrMenu.WEB_VIDEO_BUTTONS
             else -> VrMenu.VIDEO_BUTTONS
         }
@@ -1534,7 +1482,7 @@ class MainActivity : Activity(), SensorEventListener {
      */
     private fun autoDetectMode() {
         val p = presentation ?: return
-        // 3D 立體 / 健身教練:網頁畫好左右兩眼 → 左右3D,一律平面(不用曲面)
+        // 3D 立體:網頁畫好左右兩眼 → 左右3D,一律平面(不用曲面)
         if (isStereoPage()) {
             if (renderer.mode != VrRenderer.MODE_SBS) setMode(VrRenderer.MODE_SBS)
             renderer.curve = 0f
@@ -1928,10 +1876,8 @@ class MainActivity : Activity(), SensorEventListener {
         val tilt = if (lying) -down else down
         val sphere = VrRenderer.isSphere(renderer.mode)
         val yt = renderer.mode == VrRenderer.MODE_YT
-        // 健身教練要低頭做運動:坐姿時低頭約 70 度才打開面板,做「點頭」時不會誤開
-        val coachSit = screen == SCREEN_COACH && !lying
-        val openAt = if (coachSit) 1.22f else if (!lying) SIT_OPEN else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
-        val closeAt = if (coachSit) 1.05f else if (!lying) SIT_CLOSE else if (yt) LIE_CLOSE_YT else if (sphere) LIE_CLOSE else LIE_CLOSE_FLAT
+        val openAt = if (!lying) SIT_OPEN else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
+        val closeAt = if (!lying) SIT_CLOSE else if (yt) LIE_CLOSE_YT else if (sphere) LIE_CLOSE else LIE_CLOSE_FLAT
         if (!panelArmed && tilt < closeAt) panelArmed = true   // 頭抬回來之後,低頭才會再叫出面板
         if (!menuOpen && tilt > openAt && panelArmed) setMenu(true)
         else if (menuOpen && tilt < closeAt) setMenu(false)
@@ -2166,7 +2112,7 @@ class MainActivity : Activity(), SensorEventListener {
         val gain = if (isStereoPage()) 1f else flyGain
         val right = Math.toDegrees(az.toDouble()).toFloat() * gain
         val up = (-Math.toDegrees(down.toDouble()).toFloat() * gain).coerceIn(-89f, 89f)
-        // 歪頭(耳朵靠肩膀):健身教練要用
+        // 歪頭(耳朵靠肩膀)
         val tilt = Math.toDegrees(sensorRoll.toDouble()).toFloat()
         if (abs(right - lastYtYaw) < 0.2f && abs(up - lastYtPitch) < 0.2f && abs(tilt - lastYtRoll) < 0.2f) return
         lastYtAt = now
@@ -2661,12 +2607,6 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun pollStatus() {
         lastStatusPoll = SystemClock.uptimeMillis()
-        if (screen == SCREEN_COACH) {
-            menu.hasVideo = false
-            menu.infoText = "健身教練:跟著做,做到了才數下一下・拍兩下 = 開始 / 暫停"
-            redrawPanel(force = true)
-            return
-        }
         if (screen == SCREEN_MODEL) {
             menu.hasVideo = false
             menu.infoText = "3D 立體:看左右拍兩下 = 繞過去・正前方 = 動作・抬頭 = 換人物"
@@ -2747,7 +2687,6 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
-        stopSpeech()
         if (screen == SCREEN_WEB) saveWebUrl()
         sensorManager.unregisterListener(this)
         sensorThread?.quitSafely()
@@ -2759,7 +2698,6 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onDestroy() {
-        tts?.shutdown()
         presentation?.release()
         presentation?.dismiss()
         virtualDisplay?.release()

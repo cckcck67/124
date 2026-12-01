@@ -14,5 +14,3 @@ michelle.glb, soldier.glb
   Characters and animations from Adobe Mixamo (https://www.mixamo.com), taken from the three.js examples
   (examples/models/gltf/Michelle.glb, Soldier.glb). Mixamo assets are royalty-free for use in projects.
 
-xbot.glb
-  "X Bot" character from Adobe Mixamo (https://www.mixamo.com), taken from the three.js examples (examples/models/gltf/Xbot.glb)
