@@ -1,0 +1,472 @@
+package com.cck.vrweb
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import kotlin.math.sqrt
+
+/**
+ * 電影院陪看:小慧(女朋友)坐在左邊座位陪你看影片。
+ * 看向她拍兩下 = 跟她說話;她的回答用 Gemini(免費方案)想、Gemini 語音唸(失敗改用手機語音)。
+ * 她說話和你說話時,影片音量自動調小。圖片可以從相簿換(多張輪流 = 換姿勢)。
+ */
+class CinemaMate(
+    private val ctx: Context,
+    private val prefs: SharedPreferences,
+    private val renderer: VrRenderer,
+    /** 在影片網頁執行 JS(調音量、問標題 / 時間) */
+    private val runJs: (String, ((String?) -> Unit)?) -> Unit,
+    /** 開始聽一句話(App 的語音辨識,結果回到 onHeard / onListenEnd) */
+    private val startListen: () -> Unit,
+    private val cancelListen: () -> Unit,
+    /** 手機內建語音(Gemini 語音不能用時);唸完呼叫 done */
+    private val nativeSay: (String, () -> Unit) -> Unit,
+) {
+    companion object {
+        private const val API = "https://generativelanguage.googleapis.com/v1beta/"
+        private const val MORE_MS = 2500L           // 說話停頓多久算說完(網頁版一樣)
+        private const val POSE_MS = 25_000L         // 多久換一個姿勢
+        private const val DUCK = 0.2                // 說話時影片音量
+        private const val VOICE = "Leda"
+        fun photoDir(ctx: Context) = File(ctx.filesDir, "companion")
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+
+    val enabled get() = prefs.getBoolean("compOn", true)
+    private fun key() = prefs.getString("geminiKey", "") ?: ""
+
+    // ---------------- 圖片與字幕 ----------------
+    private var photos: List<Bitmap> = emptyList()
+    private var poseIdx = 0
+    private var caption = ""
+    private var captionColor = 0xFFFFE7B8.toInt()
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 40f; isFakeBoldText = true; color = Color.WHITE }
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xC0100C08.toInt() }
+
+    /** 讀圖片:自己選的(filesDir/companion/*.png),沒有就用內建的 */
+    fun loadPhotos() {
+        val own = photoDir(ctx).listFiles { f -> f.name.endsWith(".png") }?.sortedBy { it.name }.orEmpty()
+        photos = if (own.isNotEmpty()) own.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
+        else (0 until 3).mapNotNull { i ->
+            try { ctx.assets.open("companion/$i.png").use { BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
+        }
+        poseIdx = 0
+        redraw()
+    }
+
+    private fun redraw() {
+        val img = photos.getOrNull(poseIdx % photos.size.coerceAtLeast(1))
+        renderer.updateCompanion { b ->
+            b.eraseColor(Color.TRANSPARENT)
+            val c = Canvas(b)
+            val area = VrRenderer.COMP_W.toFloat() to 800f
+            if (img != null) {
+                // 等比例放進上面 800 高的區域,貼齊下緣(坐在椅子上)
+                val s = minOf(area.first / img.width, area.second / img.height)
+                val w = img.width * s; val h = img.height * s
+                c.drawBitmap(img, null, RectF((area.first - w) / 2, area.second - h, (area.first + w) / 2, area.second), Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+            if (caption.isNotEmpty()) {
+                val lines = wrap(caption, area.first - 40).takeLast(4)
+                val top = 800f + 4
+                c.drawRoundRect(RectF(6f, top, area.first - 6, top + 22 + lines.size * 46f), 18f, 18f, boxPaint)
+                textPaint.color = captionColor
+                lines.forEachIndexed { i, l -> c.drawText(l, 20f, top + 50 + i * 46f, textPaint) }
+            }
+        }
+    }
+
+    private fun wrap(t: String, maxW: Float): List<String> {
+        val out = ArrayList<String>(); var cur = ""
+        for (ch in t) { if (textPaint.measureText(cur + ch) > maxW) { out.add(cur); cur = "$ch" } else cur += ch }
+        if (cur.isNotEmpty()) out.add(cur)
+        return out
+    }
+
+    private fun setCaption(t: String, color: Int = 0xFFFFE7B8.toInt()) { caption = t; captionColor = color; redraw() }
+
+    private val poseTimer = object : Runnable {
+        override fun run() {
+            if (photos.size > 1 && !speaking) { poseIdx = (poseIdx + 1) % photos.size; redraw() }
+            main.postDelayed(this, POSE_MS)
+        }
+    }
+
+    /** 進入 / 離開電影院模式 */
+    fun show(on: Boolean) {
+        val vis = on && enabled
+        renderer.showCompanion = vis
+        main.removeCallbacks(poseTimer)
+        if (vis) {
+            if (photos.isEmpty()) loadPhotos()
+            main.postDelayed(poseTimer, POSE_MS)
+        } else stop()
+    }
+
+    // ---------------- 影片音量 ----------------
+    private val restoreVolume = Runnable { setVolume(1.0) }
+    private fun duck() { main.removeCallbacks(restoreVolume); setVolume(DUCK) }
+    private fun unduckSoon() { main.removeCallbacks(restoreVolume); main.postDelayed(restoreVolume, 1200) }
+    private fun setVolume(v: Double) =
+        runJs("document.querySelectorAll('video').forEach(function(x){x.volume=$v;})", null)
+
+    // ---------------- 聽你說話(可以停頓) ----------------
+    @Volatile var listening = false; private set
+    @Volatile var speaking = false; private set
+    private var busy = false
+    private var heard = ""
+    private var gotMore = false
+    private val sendNow = Runnable { if (!gotMore) { cancelListen(); send() } }
+
+    /** 看向她拍兩下:她在說話就停下來,否則開始聽 */
+    fun talk() {
+        if (speaking) { stopSpeaking(); return }
+        if (listening || busy) return
+        if (key().isBlank()) { setCaption("請先到 App 設定輸入 Gemini 金鑰"); return }
+        listening = true; heard = ""
+        duck()
+        setCaption("🎤 哥,你說…", 0xFFB8F0FF.toInt())
+        startListen()
+    }
+
+    fun onHeard(text: String, final: Boolean) {
+        if (!listening) return
+        if (!final) {
+            if (text.isNotEmpty()) { gotMore = true; main.removeCallbacks(sendNow) }
+            setCaption("🎤 " + (if (heard.isNotEmpty()) "$heard " else "") + text, 0xFFB8F0FF.toInt())
+            return
+        }
+        if (text.isNotEmpty()) heard += (if (heard.isNotEmpty()) "," else "") + text
+        if (heard.isEmpty()) { onListenEnd(); return }
+        setCaption("🎤 $heard …", 0xFFB8F0FF.toInt())
+        gotMore = false
+        startListen()                       // 再聽一下,看還有沒有要說的
+        main.removeCallbacks(sendNow)
+        main.postDelayed(sendNow, MORE_MS)
+    }
+
+    fun onListenEnd() {
+        if (!listening) return
+        main.removeCallbacks(sendNow)
+        if (heard.isNotEmpty()) { send(); return }
+        listening = false
+        setCaption("")
+        unduckSoon()
+    }
+
+    private fun send() {
+        main.removeCallbacks(sendNow)
+        listening = false
+        val t = heard.trim(); heard = ""
+        if (t.isEmpty()) { setCaption(""); unduckSoon(); return }
+        ask(t)
+    }
+
+    // ---------------- 問 Gemini ----------------
+    private var textModels: List<String> = emptyList()
+    private var ttsModels: List<String> = emptyList()
+
+    private fun ask(userText: String) {
+        busy = true
+        setCaption("哥:$userText", 0xFFB8F0FF.toInt())
+        // 影片標題、播到哪裡,一起告訴她
+        runJs("(function(){var v=document.querySelector('video');return JSON.stringify({t:document.title,s:v?Math.floor(v.currentTime):-1});})()") { r ->
+            var title = ""; var sec = -1
+            try {
+                val o = JSONObject(JSONObject("{\"x\":$r}").getString("x"))
+                title = o.optString("t"); sec = o.optInt("s", -1)
+            } catch (e: Exception) {}
+            io.execute {
+                val reply = try { gemini(userText, title, sec) } catch (e: Exception) { null }
+                main.post {
+                    busy = false
+                    if (reply == null) { setCaption(lastError); unduckSoon(); return@post }
+                    say(reply)
+                }
+            }
+        }
+    }
+
+    @Volatile private var lastError = ""
+
+    private fun systemPrompt(title: String, sec: Int): String {
+        val facts = loadArr("gf_facts")
+        val where = if (sec >= 0) "現在播到第 ${sec / 60} 分 ${sec % 60} 秒。" else ""
+        return """你是「小慧」,30 多歲的台灣女生,是使用者的女朋友,你都叫他「哥」。他大約 60 歲。
+你們正並肩坐在電影院(VR)一起看影片,你坐在他左邊。影片標題:「$title」。$where
+
+說話方式:
+- 台灣日常口語,溫柔、甜、會撒嬌也有點俏皮,常用語氣詞(啦、喔、欸、齁、嘛、耶)。
+- 看電影時講話要短:一次 1 到 2 句,不超過 40 個字。
+- 喜歡跟他聊這部影片:劇情、人物、畫面、感受;也會關心他累不累、冷不冷。
+- 你看不到畫面細節,不知道的內容不要亂編,可以問他「剛剛那段在演什麼啊?」或依標題聊你知道的。
+- 不要條列、不要表情符號、不要括號旁白,不要說自己是 AI。
+
+你記得關於哥的事:
+${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + facts.optString(it) } else "(還沒有)"}
+
+用 JSON 回答:reply = 你要說的話;remember = 這次哥說的、值得長期記住的新事情(沒有就空字串)。"""
+    }
+
+    private fun gemini(userText: String, title: String, sec: Int): String? {
+        pickModels()
+        val history = loadArr("gf_history")
+        val contents = JSONArray()
+        for (i in 0 until history.length()) contents.put(history.getJSONObject(i).let { h ->
+            JSONObject().put("role", h.getString("role")).put("parts", JSONArray().put(JSONObject().put("text", h.getString("text"))))
+        })
+        contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText))))
+        val schema = JSONObject().put("type", "OBJECT")
+            .put("properties", JSONObject().put("reply", JSONObject().put("type", "STRING")).put("remember", JSONObject().put("type", "STRING")))
+            .put("required", JSONArray().put("reply"))
+        val gc = JSONObject().put("temperature", 0.9).put("responseMimeType", "application/json").put("responseSchema", schema)
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(title, sec)))))
+            .put("contents", contents)
+            .put("generationConfig", gc)
+        val res = callModels(textModels, body, true, 15000) ?: return null
+        val text = res.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+            ?.let { p -> (0 until p.length()).joinToString("") { p.optJSONObject(it)?.optString("text") ?: "" } } ?: return null
+        val o = JSONObject(text)
+        val reply = o.optString("reply").trim().ifEmpty { return null }
+        // 記下對話(最近 20 句)與值得記住的事(最多 40 條)
+        history.put(JSONObject().put("role", "user").put("text", userText))
+        history.put(JSONObject().put("role", "model").put("text", JSONObject().put("reply", reply).toString()))
+        saveArr("gf_history", history, 20)
+        val rem = o.optString("remember").trim()
+        if (rem.isNotEmpty()) saveArr("gf_facts", loadArr("gf_facts").put(rem), 40)
+        return reply
+    }
+
+    private fun loadArr(k: String) = try { JSONArray(prefs.getString(k, "[]")) } catch (e: Exception) { JSONArray() }
+    private fun saveArr(k: String, a: JSONArray, keep: Int) {
+        val out = JSONArray()
+        for (i in maxOf(0, a.length() - keep) until a.length()) out.put(a.get(i))
+        prefs.edit().putString(k, out.toString()).apply()
+    }
+
+    fun forget() { prefs.edit().remove("gf_history").remove("gf_facts").apply() }
+
+    /** 金鑰可用的模型:對話用 flash(lite 優先,回得快)、語音用 tts;穩定版優先 */
+    private fun pickModels() {
+        if (textModels.isNotEmpty()) return
+        val c = URL(API + "models?pageSize=200&key=" + key()).openConnection() as HttpURLConnection
+        c.connectTimeout = 10000; c.readTimeout = 10000
+        if (c.responseCode != 200) { lastError = "金鑰無法使用,請檢查設定裡的 Gemini 金鑰"; throw Exception() }
+        val arr = JSONObject(c.inputStream.bufferedReader().readText()).optJSONArray("models") ?: JSONArray()
+        val names = (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { m -> m.optJSONArray("supportedGenerationMethods")?.toString()?.contains("generateContent") == true }
+            .map { it.getString("name") }
+        fun ver(n: String) = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(n)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+        fun score(n: String) = (if (Regex("preview|exp").containsMatchIn(n)) 0f else 100f) + ver(n) * 10 + (if ("lite" in n) 3f else 0f)
+        textModels = names.filter { Regex("gemini-.*flash").containsMatchIn(it) && !Regex("tts|image|audio|live|embed|thinking").containsMatchIn(it) }
+            .sortedByDescending { score(it) }.ifEmpty { listOf("models/gemini-2.5-flash-lite", "models/gemini-2.5-flash") }
+        ttsModels = names.filter { "tts" in it }.sortedByDescending { score(it) }
+    }
+
+    /** 「少思考」的寫法依模型不同,依序試;接受的那一種記在 prefs(和網頁版分開存) */
+    private fun thinkVariants(m: String): List<JSONObject?> {
+        val v = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(m)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+        return if (v >= 3) listOf(JSONObject().put("thinkingLevel", "minimal"), JSONObject().put("thinkingLevel", "low"), JSONObject().put("thinkingBudget", 0), null)
+        else listOf(JSONObject().put("thinkingBudget", 0), null)
+    }
+
+    private fun callModels(models: List<String>, body: JSONObject, isText: Boolean, timeoutMs: Int): JSONObject? {
+        var last = 0
+        for (m in models) {
+            val vars = if (isText) thinkVariants(m) else listOf(null)
+            var vi = if (isText) prefs.getInt("gfThink_$m", 0).coerceIn(0, vars.size - 1) else 0
+            var busyRetry = 0
+            while (true) {
+                val gc = JSONObject(body.getJSONObject("generationConfig").toString())
+                vars[vi]?.let { gc.put("thinkingConfig", it) }
+                val b = JSONObject(body.toString()).put("generationConfig", gc)
+                val code: Int
+                val text: String
+                try {
+                    val c = URL("$API$m:generateContent?key=" + key()).openConnection() as HttpURLConnection
+                    c.connectTimeout = 8000; c.readTimeout = timeoutMs
+                    c.requestMethod = "POST"; c.doOutput = true
+                    c.setRequestProperty("Content-Type", "application/json")
+                    c.outputStream.use { it.write(b.toString().toByteArray()) }
+                    code = c.responseCode
+                    text = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+                } catch (e: java.net.SocketTimeoutException) { last = -2; break }
+                catch (e: Exception) { last = -1; break }
+                if (code == 200) {
+                    if (isText && prefs.getInt("gfThink_$m", 0) != vi) prefs.edit().putInt("gfThink_$m", vi).apply()
+                    return JSONObject(text)
+                }
+                last = code
+                if (code == 400 && vi < vars.size - 1) { vi++; continue }
+                if (code >= 500 && busyRetry++ < 1) { Thread.sleep(800); continue }
+                break
+            }
+        }
+        lastError = when {
+            last == 429 -> "今天的免費額度用完了,明天再聊"
+            last == -1 -> "網路好像斷了"
+            last == -2 -> "Google 回得太慢了,等一下再試"
+            last >= 500 -> "Google 現在很忙,等一下再試"
+            else -> "小慧連不上($last)"
+        }
+        return null
+    }
+
+    // ---------------- 說話 ----------------
+    private var track: AudioTrack? = null
+    private val speakDone = Runnable { finishSpeaking() }
+
+    private fun say(reply: String) {
+        speaking = true
+        duck()
+        setCaption(reply)
+        if (photos.size > 1) { poseIdx = (poseIdx + 1) % photos.size; redraw() }
+        io.execute {
+            val pcm = try { synth(reply) } catch (e: Exception) { null }
+            main.post {
+                if (!speaking) return@post
+                if (pcm == null) { nativeSay(reply) { main.post { finishSpeaking() } }; return@post }
+                val (data, rate) = pcm
+                try {
+                    val t = AudioTrack.Builder()
+                        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .setBufferSizeInBytes(data.size * 2)
+                        .build()
+                    t.write(data, 0, data.size)
+                    t.play()
+                    track = t
+                    main.postDelayed(speakDone, data.size * 1000L / rate + 300)
+                } catch (e: Exception) { nativeSay(reply) { main.post { finishSpeaking() } } }
+            }
+        }
+    }
+
+    /** Gemini 語音 → 16 位元 PCM(切掉結尾的底噪、頭尾淡入淡出);失敗回傳 null */
+    private fun synth(text: String): Pair<ShortArray, Int>? {
+        if (ttsModels.isEmpty()) return null
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))))
+            .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+                .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE)))))
+        val res = callModels(ttsModels.take(2), body, false, 12000) ?: return null
+        val parts = res.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return null
+        var inline: JSONObject? = null
+        for (i in 0 until parts.length()) parts.optJSONObject(i)?.optJSONObject("inlineData")?.let { inline = it }
+        val d = inline ?: return null
+        val rate = Regex("rate=(\\d+)").find(d.optString("mimeType"))?.groupValues?.get(1)?.toIntOrNull() ?: 24000
+        val bytes = android.util.Base64.decode(d.getString("data"), android.util.Base64.DEFAULT)
+        val n = bytes.size / 2
+        val s = ShortArray(n) { i -> ((bytes[2 * i].toInt() and 0xFF) or (bytes[2 * i + 1].toInt() shl 8)).toShort() }
+        var end = n
+        val win = rate / 50
+        while (end > win) {
+            var e = 0.0
+            for (i in end - win until end) { val v = s[i] / 32768.0; e += v * v }
+            if (sqrt(e / win) > 0.02) break
+            end -= win
+        }
+        end = minOf(n, end + rate * 15 / 100)
+        val fade = minOf(rate * 3 / 100, end / 4)
+        for (i in 0 until fade) {
+            s[i] = (s[i] * i / fade).toShort()
+            s[end - 1 - i] = (s[end - 1 - i] * i / fade).toShort()
+        }
+        return s.copyOf(maxOf(1, end)) to rate
+    }
+
+    private fun finishSpeaking() {
+        main.removeCallbacks(speakDone)
+        try { track?.stop() } catch (e: Exception) {}
+        try { track?.release() } catch (e: Exception) {}
+        track = null
+        if (!speaking) return
+        speaking = false
+        unduckSoon()
+        main.postDelayed({ if (!speaking && !listening) setCaption("") }, 6000)
+    }
+
+    private fun stopSpeaking() { finishSpeaking() }
+
+    /** 離開電影院 / 暫停 App:全部停下來,音量恢復 */
+    fun stop() {
+        main.removeCallbacks(sendNow)
+        if (listening) { cancelListen(); listening = false }
+        if (speaking) finishSpeaking()
+        main.removeCallbacks(restoreVolume)
+        caption = ""
+    }
+
+    // ---------------- 換圖片(從相簿) ----------------
+    /** 把選的圖片縮小、去掉單色背景(從四周往內找和角落顏色接近的像素),存成 PNG */
+    fun importPhotos(uris: List<android.net.Uri>): Int {
+        val dir = photoDir(ctx)
+        dir.mkdirs()
+        dir.listFiles()?.forEach { it.delete() }
+        var n = 0
+        for (u in uris.take(6)) {
+            try {
+                val src = ctx.contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) } ?: continue
+                val sc = minOf(1f, 800f / src.height, 600f / src.width)
+                val bmp = Bitmap.createScaledBitmap(src, (src.width * sc).toInt().coerceAtLeast(1), (src.height * sc).toInt().coerceAtLeast(1), true)
+                    .copy(Bitmap.Config.ARGB_8888, true)
+                removeBackground(bmp)
+                File(dir, "%02d.png".format(n)).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                n++
+            } catch (e: Exception) {}
+        }
+        loadPhotos()
+        return n
+    }
+
+    fun clearPhotos() { photoDir(ctx).listFiles()?.forEach { it.delete() }; loadPhotos() }
+
+    private fun removeBackground(b: Bitmap) {
+        val w = b.width; val h = b.height
+        val px = IntArray(w * h)
+        b.getPixels(px, 0, w, 0, 0, w, h)
+        if (Color.alpha(px[0]) < 250) return   // 本來就是透明背景
+        val bg = px[0]
+        fun near(c: Int) = Math.abs(Color.red(c) - Color.red(bg)) + Math.abs(Color.green(c) - Color.green(bg)) + Math.abs(Color.blue(c) - Color.blue(bg)) < 60
+        val seen = BooleanArray(w * h)
+        val q = ArrayDeque<Int>()
+        for (x in 0 until w) { q.add(x); q.add((h - 1) * w + x) }
+        for (y in 0 until h) { q.add(y * w); q.add(y * w + w - 1) }
+        while (q.isNotEmpty()) {
+            val i = q.removeFirst()
+            if (seen[i] || !near(px[i])) continue
+            seen[i] = true
+            px[i] = Color.TRANSPARENT
+            val x = i % w; val y = i / w
+            if (x > 0) q.add(i - 1); if (x < w - 1) q.add(i + 1)
+            if (y > 0) q.add(i - w); if (y < h - 1) q.add(i + w)
+        }
+        b.setPixels(px, 0, w, 0, 0, w, h)
+        b.setHasAlpha(true)
+    }
+
+    fun photoCount() = photoDir(ctx).listFiles { f -> f.name.endsWith(".png") }?.size ?: 0
+}

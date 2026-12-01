@@ -87,6 +87,13 @@
 - 流程:進 VR 約 5.5 秒後小慧先打招呼 → 說完自動聽你說(沒聽到兩次就停,拍兩下再說)→ 拍兩下:她在說話時打斷,否則開始聽
 - 心得(3D 立體試作):只有人物自己動、沒有互動,體驗平凡;健身教練:戴盒子做運動太重 → 都取消
 
+**電影院陪看(小慧)**(`CinemaMate.kt`,電影院模式 + 網頁瀏覽 / 我的影片 + VR)
+- 角色:小慧是女朋友(30 多歲、叫「哥」),和「和小慧聊天」的女兒設定不同,記憶分開存(prefs `gf_history` / `gf_facts`)
+- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 800 人物、下 200 字幕),`FS_CURVE` 依經緯度貼在左邊(`compRect` 預設經度 -60 度);圖片在 `assets/companion/0~2.png`(暫用 3D 人物畫的),自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周去掉單色背景)
+- 操作:看向左邊(`lastAz < -0.45`)拍兩下 = `talk()`;她說話時拍兩下 = 停;語音辨識結果依畫面分給聊天頁或陪看(`heardText` / `listenEnd`)
+- Gemini 呼叫邏輯和 chat.html 相同(lite 優先、少思考寫法依序試),但用 Kotlin 寫(電影院是 App 自己畫的,不是網頁);語音 AudioTrack 播放;影片音量用 JS 設 `video.volume`(0.2 / 1.0)
+- 只告訴她影片標題和播放時間,不送畫面(使用者擔心免費額度)
+
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 
 **介面風格**(`Hud.kt`):深藍底、發光藍框、斜切角、線條圖示;全部靜止不動(避免頭暈)。對話框用 `res/values/themes.xml` 的 `HudDialog`;flight.html、start.html 用同樣的 CSS 顏色。

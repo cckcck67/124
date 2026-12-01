@@ -42,6 +42,8 @@ class VrRenderer(
         fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360
 
         const val HUD = 256          // 倒數數字點陣圖大小
+        const val COMP_W = 600            // 陪看圖片(上面 800 是人物,下面 200 是字幕)
+        const val COMP_H = 1000
         private const val DEPTH_W = 320   // 深度分析:整個左右3D 畫面縮成 320×90(單眼 160×90)
         private const val DEPTH_H = 90
         private const val HUD_H = 0.18f  // 倒數數字高度(佔面板層高度比例)
@@ -164,11 +166,24 @@ class VrRenderer(
             uniform float uZo;
             uniform float uDome;
             uniform float uEdge;
+            uniform sampler2D uComp;
+            uniform vec4 uCompRect;
+            uniform float uShowComp;
             varying vec2 vUv;
+            // 電影院陪看:旁邊座位的小慧(圖片,依經緯度貼在空間中;預乘 alpha)
+            vec4 companion(vec3 d) {
+                if (uShowComp < 0.5) return vec4(0.0);
+                float lon = atan(d.x, d.z);
+                float lat = atan(d.y, length(d.xz));
+                vec2 q = vec2((lon - uCompRect.x) / (2.0 * uCompRect.z) + 0.5, (lat - uCompRect.y) / (2.0 * uCompRect.w) + 0.5);
+                if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) return vec4(0.0);
+                return texture2D(uComp, vec2(q.x, 1.0 - q.y));
+            }
             void main() {
                 vec2 c = vUv * 2.0 - 1.0;
                 c *= 1.0 + uK * dot(c, c) * 0.25;
                 vec3 d = uHead * vec3(c.x * uTan.x, c.y * uTan.y, 1.0);
+                vec4 comp = companion(d);
                 float cc = uZo * uZo - 1.0;
                 float b = 2.0 * uZo * d.z;
                 // 圓柱螢幕:從自己的位置 (0, 0, uZo) 沿視線找到螢幕上的點
@@ -192,12 +207,9 @@ class VrRenderer(
                 float sx = clamp(pc.x / uArc * 2.0, -2.0, 2.0);
                 float fx = (1.0 + uEdge) * sx - uEdge * sx * sx * sx;
                 vec2 uv = vec2(abs(sx) > 1.0 ? -1.0 : fx * 0.5 + 0.5, (pc.y - uLift) / uH + 0.5);
-                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
-                    return;
-                }
-                uv = uv * uSrc.xy + uSrc.zw;
-                gl_FragColor = SAMPLE(uv);
+                vec4 col = vec4(0.0, 0.0, 0.0, 1.0);
+                if (!(uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) col = SAMPLE(uv * uSrc.xy + uSrc.zw);
+                gl_FragColor = vec4(comp.rgb + col.rgb * (1.0 - comp.a), 1.0);
             }
         """
 
@@ -335,6 +347,9 @@ class VrRenderer(
         val uZo = GLES20.glGetUniformLocation(id, "uZo")
         val uDome = GLES20.glGetUniformLocation(id, "uDome")
         val uEdge = GLES20.glGetUniformLocation(id, "uEdge")
+        val uComp = GLES20.glGetUniformLocation(id, "uComp")
+        val uCompRect = GLES20.glGetUniformLocation(id, "uCompRect")
+        val uShowComp = GLES20.glGetUniformLocation(id, "uShowComp")
     }
 
     // [0] = 直接用 OES 材質,[1] = 用 Mipmap 的 2D 材質
@@ -373,6 +388,23 @@ class VrRenderer(
     private var calibTex = 0
     private var calibBitmap: Bitmap? = null   // 用到檢測時才建立(約 8MB)
     private var calibDirty = false
+
+    // 電影院陪看:小慧的圖片 + 字幕(在主執行緒畫好,下一格上傳)
+    @Volatile var showCompanion = false
+    /** 圖片在空間中的位置:[中心經度, 中心緯度, 半寬, 半高](弧度;經度負 = 左邊) */
+    @Volatile var compRect = floatArrayOf(-1.05f, -0.12f, 0.28f, 0.465f)
+    private var compTex = 0
+    private var compBitmap: Bitmap? = null
+    private var compDirty = false
+
+    fun updateCompanion(draw: (Bitmap) -> Unit) {
+        synchronized(panelLock) {
+            val b = compBitmap ?: Bitmap.createBitmap(COMP_W, COMP_H, Bitmap.Config.ARGB_8888).also { compBitmap = it }
+            draw(b)
+            compDirty = true
+        }
+        onDirty()
+    }
 
     /** 單眼畫面的寬 / 高(VR 檢測畫圖用) */
     fun eyeAspect() = (viewW / 2f) / viewH.coerceAtLeast(1)
@@ -503,8 +535,16 @@ class VrRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glGenTextures(1, ids, 0)
+        compTex = ids[0]
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, compTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         // GL 環境重建後要重新上傳
-        synchronized(panelLock) { panelDirty = true; hudDirty = true; calibDirty = calibBitmap != null }
+        synchronized(panelLock) { panelDirty = true; hudDirty = true; calibDirty = calibBitmap != null; compDirty = compBitmap != null }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -627,6 +667,14 @@ class VrRenderer(
                 GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, hudBitmap, 0)
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 hudDirty = false
+            }
+            val pb = compBitmap
+            if (compDirty && pb != null) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, compTex)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, pb, 0)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                compDirty = false
             }
             val cb = calibBitmap
             if (calibDirty && cb != null) {
@@ -804,6 +852,17 @@ class VrRenderer(
         val dist = (1.4f / curveSize).coerceIn(0.3f, 1.8f)
         // 站的位置要在圓裡面(弧度很大又站很遠時,最遠只退到靠近圓的邊)
         GLES20.glUniform1f(p.uZo, (1f - dist / radius).coerceAtLeast(-0.9f))
+        // 陪看的小慧(只在電影院模式)
+        val comp = showCompanion && mode == MODE_CURVE && compBitmap != null
+        GLES20.glUniform1f(p.uShowComp, if (comp) 1f else 0f)
+        if (comp) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, compTex)
+            GLES20.glUniform1i(p.uComp, 6)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            val r = compRect
+            GLES20.glUniform4f(p.uCompRect, r[0], r[1], r[2], r[3])
+        }
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

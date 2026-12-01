@@ -77,6 +77,7 @@ class MainActivity : Activity(), SensorEventListener {
         const val SCREEN_MODEL = 4   // 和小慧聊天(原本的 3D 立體)
 
         const val REQ_PICK_VIDEO = 11
+        const val REQ_PICK_COMP = 12
         const val REQ_YOUTUBE = 12
         const val WEB_YAW_RANGE = 0.9f     // VR 網頁紅點:左右轉頭約 ±26 度走完整個寬
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
@@ -455,6 +456,7 @@ class MainActivity : Activity(), SensorEventListener {
                 prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
                 showSettings()
             })
+            addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
             addRow(settingRow("Gemini 金鑰(和小慧聊天):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
@@ -638,6 +640,17 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_COMP && resultCode == RESULT_OK && data != null) {
+            val picked = mutableListOf<Uri>()
+            data.clipData?.let { c -> for (k in 0 until c.itemCount) picked.add(c.getItemAt(k).uri) }
+            data.data?.let { if (it !in picked) picked.add(it) }
+            toast("處理照片中…")
+            Thread {
+                val n = companion.importPhotos(picked)
+                handler.post { toast(if (n > 0) "已換上 $n 張照片" else "照片讀取失敗") }
+            }.start()
+            return
+        }
         if (requestCode != REQ_PICK_VIDEO || resultCode != RESULT_OK || data == null) return
         val uris = mutableListOf<Uri>()
         data.clipData?.let { c -> for (k in 0 until c.itemCount) uris.add(c.getItemAt(k).uri) }
@@ -952,6 +965,7 @@ class MainActivity : Activity(), SensorEventListener {
         menu.mode = m
         prefs.edit().putInt("mode", m).apply()
         applySettings()
+        updateCompanion()
     }
 
     /** 設定頁第 i 項 + / −(影片時最後一項是播放速度) */
@@ -1079,15 +1093,15 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** 開始聽一句話(中文);聽到的字一邊傳給網頁(vrHeard),說完傳最後結果;沒聽到 → vrListenEnd */
     private fun startListening() {
-        if (screen != SCREEN_MODEL) return
+        if (screen != SCREEN_MODEL && !renderer.showCompanion) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             askMicPermission()
-            chatJs("window.vrListenEnd&&vrListenEnd('perm')")
+            listenEnd("perm")
             return
         }
         if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
             toast("這支手機沒有語音辨識功能")
-            chatJs("window.vrListenEnd&&vrListenEnd('none')")
+            listenEnd("none")
             return
         }
         val r = recognizer ?: android.speech.SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
@@ -1101,12 +1115,12 @@ class MainActivity : Activity(), SensorEventListener {
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onPartialResults(b: Bundle?) {
                 val t = first(b)
-                if (t.isNotEmpty()) chatJs("window.vrHeard&&vrHeard(${org.json.JSONObject.quote(t)},false)")
+                if (t.isNotEmpty()) heardText(t, false)
             }
             override fun onResults(b: Bundle?) {
-                chatJs("window.vrHeard&&vrHeard(${org.json.JSONObject.quote(first(b))},true)")
+                heardText(first(b), true)
             }
-            override fun onError(error: Int) { chatJs("window.vrListenEnd&&vrListenEnd('e$error')") }
+            override fun onError(error: Int) { listenEnd("e$error") }
         })
         val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -1116,7 +1130,7 @@ class MainActivity : Activity(), SensorEventListener {
             .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
         muteBeep()
-        try { r.startListening(i) } catch (e: Exception) { chatJs("window.vrListenEnd&&vrListenEnd('x')") }
+        try { r.startListening(i) } catch (e: Exception) { listenEnd("x") }
     }
 
     /** 語音辨識開始時會「嗶」一聲(系統沒有開關):開始前把聲音靜音不到 1 秒,蓋掉提示音 */
@@ -1157,8 +1171,63 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun said(id: String?) {
+        if (id == "comp") { handler.post { compSaid?.invoke(); compSaid = null }; return }
         val safe = id?.filter { it.isDigit() } ?: return
         chatJs("window.vrSaid&&vrSaid('$safe')")
+    }
+
+    /** 語音辨識的結果:聊天頁 → 網頁;電影院陪看 → 小慧 */
+    private fun heardText(t: String, final: Boolean) {
+        if (screen == SCREEN_MODEL) chatJs("window.vrHeard&&vrHeard(${org.json.JSONObject.quote(t)},$final)")
+        else handler.post { companion.onHeard(t, final) }
+    }
+    private fun listenEnd(reason: String) {
+        if (screen == SCREEN_MODEL) chatJs("window.vrListenEnd&&vrListenEnd('$reason')")
+        else handler.post { companion.onListenEnd() }
+    }
+
+    // ---------------- 電影院陪看(小慧) ----------------
+    private var compSaid: (() -> Unit)? = null
+    private val companion by lazy {
+        CinemaMate(this, prefs, renderer,
+            runJs = { js, cb -> val p = presentation; if (p == null) cb?.invoke(null) else p.run(js) { r -> cb?.invoke(r) } },
+            startListen = { handler.post { startListening() } },
+            cancelListen = { handler.post { recognizer?.cancel() } },
+            nativeSay = { text, done -> compSaid = done; speak(text, "comp") })
+    }
+
+    /** 電影院模式(看網頁影片 / 我的影片)且在 VR 中:顯示陪看的小慧 */
+    private fun updateCompanion() {
+        val on = vrMode && !calibrating && renderer.mode == VrRenderer.MODE_CURVE &&
+                (screen == SCREEN_WEB || screen == SCREEN_VIDEO)
+        if (on != renderer.showCompanion || !on) companion.show(on)
+    }
+
+    private fun showCompanionSettings() {
+        val n = companion.photoCount()
+        val items = arrayOf(
+            "電影院陪看:" + if (companion.enabled) "開(點一下關閉)" else "關(點一下打開)",
+            "從相簿選小慧的照片(可選多張,會輪流換姿勢)",
+            "改回預設圖片" + if (n > 0) "(目前用自選的 $n 張)" else "(目前就是預設)",
+            "清除小慧陪看時記得的事",
+        )
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("電影院陪看(小慧)")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> { prefs.edit().putBoolean("compOn", !companion.enabled).apply(); showSettings() }
+                    1 -> {
+                        val i = Intent(Intent.ACTION_GET_CONTENT).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent.createChooser(i, "選擇小慧的照片"), REQ_PICK_COMP)
+                    }
+                    2 -> { companion.clearPhotos(); toast("已改回預設圖片") }
+                    3 -> { companion.forget(); toast("已清除") }
+                }
+            }
+            .create()
+        dlg.setOnDismissListener { hideSystemBars() }
+        dlg.show()
     }
 
     private fun stopChatAudio() {
@@ -1608,6 +1677,7 @@ class MainActivity : Activity(), SensorEventListener {
             autoDetectMode()
             startRecenterCountdown(ENTER_DELAY_MS)   // 倒數時把手機放進盒子、看正前方
         }
+        updateCompanion()
         redraw()
     }
 
@@ -2221,6 +2291,8 @@ class MainActivity : Activity(), SensorEventListener {
             return
         }
         if (screen == SCREEN_FLIGHT || isStereoPage()) { p.run("window.vrKnock&&vrKnock()"); return }   // 空中遊覽 / 街景:轉身或前進
+        // 電影院陪看:看向左邊的小慧拍兩下 = 跟她說話(她在說話時 = 打斷)
+        if (renderer.showCompanion && (lastAz < -0.45f || companion.speaking || companion.listening)) { companion.talk(); return }
         if (screen == SCREEN_WEB || screen == SCREEN_VIDEO) p.togglePlay()   // 看影片時:播放 / 暫停
     }
 
@@ -2822,6 +2894,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
+        if (renderer.showCompanion) companion.stop()
         stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()
         sensorManager.unregisterListener(this)
