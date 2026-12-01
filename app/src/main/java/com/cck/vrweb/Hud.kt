@@ -78,6 +78,14 @@ object Hud {
                 p.addRoundRect(r(6f, 14f, 58f, 50f), 3f, 3f, Path.Direction.CW)
                 p.moveTo(27f, 24f); p.lineTo(27f, 40f); p.lineTo(40f, 32f); p.close()
             }
+            "coach" -> {     // 舉起雙手的人(健身教練)
+                p.addCircle(32f, 12f, 6f, Path.Direction.CW)
+                p.moveTo(32f, 20f); p.lineTo(32f, 40f)
+                p.moveTo(32f, 24f); p.lineTo(18f, 12f)
+                p.moveTo(32f, 24f); p.lineTo(46f, 12f)
+                p.moveTo(32f, 40f); p.lineTo(22f, 58f)
+                p.moveTo(32f, 40f); p.lineTo(42f, 58f)
+            }
             "cube" -> {      // 立方體(3D 立體)
                 p.moveTo(32f, 6f); p.lineTo(55f, 18f); p.lineTo(55f, 46f); p.lineTo(32f, 58f)
                 p.lineTo(9f, 46f); p.lineTo(9f, 18f); p.close()

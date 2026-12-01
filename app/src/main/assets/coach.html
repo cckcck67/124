@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>健身教練</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #050d1a; color: #eefaff;
+    font-family: sans-serif; touch-action: none; }
+  canvas { display: block; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px; background: rgba(5, 13, 26, 0.8);
+    text-align: center; font-size: 15px; }
+  #bar button { font-size: 18px; padding: 10px 22px; margin: 6px; color: #eefaff; background: #0a2a4f;
+    border: 1px solid #2fa8ff; border-radius: 6px; }
+  #sub2d { min-height: 1.4em; color: #7fecff; font-size: 18px; }
+  #credit { font-size: 11px; color: #6fb2e6; margin-top: 4px; }
+  .vr #bar { display: none; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div id="sub2d">坐著做的頸部伸展:轉頭、點頭、歪頭。建議戴上 VR 盒子,教練會等你做到才數下一下。</div>
+  <button id="bStart">開始(2D 試用:手指拖動 = 轉頭)</button>
+  <div id="credit">教練:X Bot(Adobe Mixamo)</div>
+</div>
+<script src="lib/three.min.js"></script>
+<script src="lib/GLTFLoader.js"></script>
+<script>
+// 健身教練(長輩坐著做):教練坐在前方的椅子上示範,手機量你的頭(轉頭 / 點頭 / 歪頭),
+// 做到了才數下一下;語音用 App 的中文朗讀(window.vrApp.say),畫面下方同時有字幕。
+// 教練像鏡子:請你轉向左邊時,教練轉向它的右邊(在你看起來是同一邊)。
+(function () {
+  var EYE_SEP = 0.064, EYE_H = 1.15, COACH_DIST = 2.0;
+  var DEG = Math.PI / 180;
+
+  var vr = false, vfov = 60;
+  var yaw = 0, pitch = 0, roll = 0;     // 你的頭(度):右轉 / 抬頭 / 右耳靠右肩 為正
+
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  document.body.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x13263d);
+  scene.add(new THREE.HemisphereLight(0xdde8f5, 0x3a3027, 0.75));
+  var sun = new THREE.DirectionalLight(0xffffff, 0.55);
+  sun.position.set(1.5, 3, 4);
+  scene.add(sun);
+
+  // 房間:木頭色地板(粗格線,VR 壓縮後也看得到)、後面一面牆
+  var fc = document.createElement('canvas');
+  fc.width = fc.height = 256;
+  var fg = fc.getContext('2d');
+  fg.fillStyle = '#6b5440'; fg.fillRect(0, 0, 256, 256);
+  fg.strokeStyle = '#4a3a2c'; fg.lineWidth = 10; fg.strokeRect(0, 0, 256, 256);
+  var floorTex = new THREE.CanvasTexture(fc);
+  floorTex.wrapS = floorTex.wrapT = THREE.RepeatWrapping;
+  floorTex.repeat.set(20, 20);
+  floorTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  floorTex.encoding = THREE.sRGBEncoding;
+  var floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.9 }));
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+  var wall = new THREE.Mesh(new THREE.PlaneGeometry(20, 6), new THREE.MeshStandardMaterial({ color: 0x5d7690, roughness: 1 }));
+  wall.position.set(0, 3, -3);
+  scene.add(wall);
+
+  // 椅子(教練坐的)
+  var chair = new THREE.Group();
+  var wood = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.7 });
+  var seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.5), wood);
+  seat.position.set(0, 0.47, 0);
+  var back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.05), wood);
+  back.position.set(0, 0.8, -0.24);
+  chair.add(seat, back);
+  [[-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]].forEach(function (p) {
+    var leg = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.47, 0.04), wood);
+    leg.position.set(p[0], 0.235, p[1]);
+    chair.add(leg);
+  });
+  scene.add(chair);
+
+  // 自己:兩台相機掛在頭上
+  var head = new THREE.Object3D();
+  head.position.set(0, EYE_H, COACH_DIST);
+  scene.add(head);
+  var camL = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
+  var camR = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
+  var camM = new THREE.PerspectiveCamera(60, 1, 0.05, 100);
+  camL.position.x = -EYE_SEP / 2;
+  camR.position.x = EYE_SEP / 2;
+  camL.layers.enable(1);
+  camR.layers.enable(1);
+  head.add(camL, camR, camM);
+
+  // 文字牌
+  function makeLabel(w, h) {
+    var cv = document.createElement('canvas');
+    cv.width = 1024; cv.height = Math.round(1024 * h / w);
+    var tex = new THREE.CanvasTexture(cv);
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    sp.scale.set(w, h, 1);
+    sp.renderOrder = 998;
+    sp.visible = false;
+    sp.userData = { cv: cv, tex: tex };
+    return sp;
+  }
+  function setLabel(sp, lines, color) {
+    var cv = sp.userData.cv, g = cv.getContext('2d');
+    g.clearRect(0, 0, cv.width, cv.height);
+    if (!lines.length) { sp.visible = false; return; }
+    g.fillStyle = 'rgba(5,13,26,0.82)';
+    g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = color || '#eefaff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    var fs = Math.min(96, cv.height / (lines.length * 1.25));
+    g.font = 'bold ' + fs + 'px sans-serif';
+    var widest = Math.max.apply(null, lines.map(function (s) { return g.measureText(s).width; }));
+    if (widest > cv.width * 0.94) { fs = Math.floor(fs * cv.width * 0.94 / widest); g.font = 'bold ' + fs + 'px sans-serif'; }
+    lines.forEach(function (s, i) { g.fillText(s, cv.width / 2, cv.height / 2 + (i - (lines.length - 1) / 2) * fs * 1.2); });
+    sp.userData.tex.needsUpdate = true;
+    sp.visible = true;
+  }
+  // 字幕:跟著頭,在視線下方(轉頭時也看得到)
+  var subtitle = makeLabel(1.3, 0.22);
+  subtitle.position.set(0, -0.55, -1.6);
+  subtitle.layers.set(1);   // 只有 VR 的兩台相機看得到(2D 用畫面下方的文字)
+  head.add(subtitle);
+  // 進度:教練頭上
+  var progress = makeLabel(0.9, 0.2);
+  progress.position.set(0, 1.75, 0);
+  scene.add(progress);
+
+  // ---- 教練(X Bot):擺成坐姿,頭和脖子用程式轉動示範 ----
+  var bones = {};
+  var coach = null;
+  var coachHead = { yaw: 0, pitch: 0, roll: 0 };   // 教練的頭(度,以你看到的方向:正 = 往你的右邊 / 往上 / 往你的右邊歪)
+  var coachTarget = { yaw: 0, pitch: 0, roll: 0 };
+  var DEMO_SPEED = 30;      // 教練轉頭每秒幾度(慢)
+  var breath = 0;           // 0~1 深呼吸時胸口抬起
+  new THREE.GLTFLoader().load('models/xbot.glb', function (gltf) {
+    coach = gltf.scene;
+    coach.traverse(function (o) {
+      if (o.isBone) bones[o.name.replace('mixamorig', '').replace(':', '')] = o;
+      if (o.isSkinnedMesh) o.frustumCulled = false;
+    });
+    // 坐姿:大腿往前平放、小腿往下、手放在大腿上
+    var hips = bones.Hips;
+    hips.position.y -= 50;                 // 單位是公分(外層縮小 100 倍)
+    hips.position.z -= 8;
+    ['LeftUpLeg', 'RightUpLeg'].forEach(function (n) { bones[n].rotation.x = -Math.PI / 2; });
+    ['LeftLeg', 'RightLeg'].forEach(function (n) { bones[n].rotation.x = Math.PI / 2; });
+    bones.LeftArm.rotation.set(0, 0, -78 * DEG);
+    bones.RightArm.rotation.set(0, 0, 78 * DEG);
+    bones.LeftForeArm.rotation.set(0, -70 * DEG, 0);
+    bones.RightForeArm.rotation.set(0, 70 * DEG, 0);
+    coach.position.set(0, 0, 0);
+    scene.add(coach);
+  });
+
+  window.__coachDebug = { head: head };   // 測試用
+  function poseCoach(dt, t) {
+    if (!coach) return;
+    // 頭慢慢轉向目標
+    ['yaw', 'pitch', 'roll'].forEach(function (k) {
+      var d = coachTarget[k] - coachHead[k], step = DEMO_SPEED * dt;
+      coachHead[k] += Math.abs(d) < step ? d : Math.sign(d) * step;
+    });
+    // 鏡像:你的右邊 = 教練的左邊(+x)。教練面向你(+z):往 +x 看 = rotation.y 為正
+    var y = coachHead.yaw * DEG, p = -coachHead.pitch * DEG, r = -coachHead.roll * DEG;
+    bones.Neck.rotation.set(p * 0.4, y * 0.4, r * 0.4);
+    bones.Head.rotation.set(p * 0.6, y * 0.6, r * 0.6);
+    // 呼吸:平常輕微起伏,深呼吸時胸口抬高
+    var b = Math.sin(t * 1.6) * 0.012 + breath * 0.08;
+    bones.Spine1.rotation.x = -b;
+    bones.Spine2.rotation.x = -b * 0.5;
+    bones.LeftShoulder.rotation.z = breath * 0.12;
+    bones.RightShoulder.rotation.z = -breath * 0.12;
+  }
+
+  // ---- 語音(App 朗讀)與字幕 ----
+  var sayId = 0, sayWait = {};
+  var sub2d = document.getElementById('sub2d');
+  window.vrSaid = function (id) { var f = sayWait[id]; if (f) { delete sayWait[id]; f(); } };
+  function say(text) {
+    setLabel(subtitle, [text]);
+    sub2d.textContent = text;
+    var id = ++sayId;
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish() { if (!done) { done = true; resolve(); } }
+      sayWait[id] = finish;
+      // 沒有朗讀(或朗讀沒有回報)時,依字數估時間
+      setTimeout(finish, 1200 + text.length * 280);
+      try { if (window.vrApp) window.vrApp.say(text, String(id)); } catch (e) {}
+    });
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // ---- 暫停 / 拍兩下 ----
+  var knockWait = null, paused = false, running = false;
+  window.vrKnock = function () {
+    if (knockWait) { var f = knockWait; knockWait = null; f(); return; }
+    if (running) {
+      paused = !paused;
+      say(paused ? '暫停一下。準備好了再拍兩下。' : '好,我們繼續。');
+    }
+  };
+  function waitKnock() { return new Promise(function (r) { knockWait = r; }); }
+  async function whilePaused() { while (paused) await sleep(200); }
+
+  // ---- 動作偵測 ----
+  var fastWarned = false, lastHead = null, speed = 0;
+  /** 等到 test() 連續成立 hold 毫秒;timeout 毫秒內做不到回傳 false */
+  async function waitHold(test, hold, timeout) {
+    var start = Date.now(), okSince = 0;
+    while (Date.now() - start < timeout) {
+      await whilePaused();
+      if (test()) { if (!okSince) okSince = Date.now(); if (Date.now() - okSince >= hold) return true; }
+      else okSince = 0;
+      if (speed > 120 && !fastWarned) { fastWarned = true; say('慢一點,慢慢做就好。'); }
+      await sleep(50);
+    }
+    return false;
+  }
+
+  // 一個動作:每一下 = 教練示範到某個方向 → 等你做到 → 回到中間
+  // steps:[{ text, target:{yaw|pitch|roll}, test(lv) }];lv = 難度(做不到會自動放寬)
+  async function exercise(title, intro, steps, reps) {
+    fastWarned = false;
+    await say(intro);
+    var lv = 1, count = 0, total = steps.length * reps;
+    for (var r = 0; r < reps; r++) {
+      for (var i = 0; i < steps.length; i++) {
+        var s = steps[i];
+        setLabel(progress, [title + '  ' + count + ' / ' + total], '#7fecff');
+        coachTarget = Object.assign({ yaw: 0, pitch: 0, roll: 0 }, s.target);
+        say(s.text);
+        var ok = await waitHold(function () { return s.test(lv); }, 600, 12000);
+        if (!ok) {
+          lv = Math.max(0.5, lv - 0.25);
+          await say('慢慢來,做到你舒服的地方就好。');
+          ok = await waitHold(function () { return s.test(lv); }, 600, 12000);
+        }
+        count++;
+        setLabel(progress, [title + '  ' + count + ' / ' + total], '#4cff9a');
+        coachTarget = { yaw: 0, pitch: 0, roll: 0 };
+        await say(ok ? ['很好', '很棒', '對了', '做得好'][count % 4] + ',回到中間。' : '沒關係,回到中間。');
+        await waitHold(function () { return Math.abs(yaw) < 12 && Math.abs(pitch) < 12 && Math.abs(roll) < 10; }, 400, 8000);
+        await sleep(400);
+      }
+    }
+    setLabel(progress, [title + '  完成'], '#4cff9a');
+    await sleep(800);
+  }
+
+  async function session() {
+    running = true;
+    document.getElementById('bStart').style.display = 'none';
+    await say('你好,我是你的運動教練。請坐好,背靠著椅子,看著我。');
+    await say('我們做三個坐著的伸展動作,每一下都慢慢來。準備好了就拍兩下盒子。');
+    await waitKnock();
+
+    await exercise('轉頭', '第一個動作,轉頭。跟著我,慢慢把頭轉到旁邊,停一下再回來。', [
+      { text: '慢慢轉向左邊。', target: { yaw: -40 }, test: function (lv) { return yaw < -30 * lv; } },
+      { text: '慢慢轉向右邊。', target: { yaw: 40 }, test: function (lv) { return yaw > 30 * lv; } },
+    ], 3);
+
+    await exercise('點頭', '第二個動作,低頭和抬頭。動作要慢。', [
+      { text: '慢慢低頭,看向地板。', target: { pitch: -30 }, test: function (lv) { return pitch < -22 * lv; } },
+      { text: '慢慢抬頭,看向天花板。', target: { pitch: 25 }, test: function (lv) { return pitch > 15 * lv; } },
+    ], 3);
+
+    await exercise('歪頭', '第三個動作,耳朵靠向肩膀。肩膀放鬆,不要聳肩。', [
+      { text: '左邊耳朵,慢慢靠向左肩。', target: { roll: -25 }, test: function (lv) { return roll < -15 * lv; } },
+      { text: '右邊耳朵,慢慢靠向右肩。', target: { roll: 25 }, test: function (lv) { return roll > 15 * lv; } },
+    ], 3);
+
+    setLabel(progress, ['深呼吸'], '#7fecff');
+    await say('最後,我們深呼吸三次。');
+    for (var i = 0; i < 3; i++) {
+      await whilePaused();
+      say('吸氣');
+      for (var t = 0; t < 40; t++) { breath = t / 40; await sleep(100); }
+      say('吐氣');
+      for (t = 40; t > 0; t--) { breath = t / 40; await sleep(100); }
+      breath = 0;
+      await sleep(500);
+    }
+    setLabel(progress, ['今天完成了!'], '#4cff9a');
+    await say('今天的伸展完成了,做得很好!記得多喝水,我們明天見。');
+    running = false;
+    setLabel(subtitle, []);
+    var btn = document.getElementById('bStart');
+    btn.textContent = '再做一次';
+    btn.style.display = '';
+  }
+  document.getElementById('bStart').onclick = function () { if (!running) session(); };
+
+  // ---- App 呼叫 ----
+  window.vrLook = function (right, up, tilt) { yaw = right; pitch = up; roll = tilt || 0; };
+  window.vrModelConfig = function (isVr, fov) {
+    var was = vr;
+    vr = !!isVr;
+    if (fov > 10 && fov < 170) vfov = fov;
+    document.body.className = vr ? 'vr' : '';
+    // 進入 VR 後自動開始(先打招呼,等你拍兩下才開始動作)
+    if (vr && !was && !running) setTimeout(function () { if (vr && !running) session(); }, 6000);
+  };
+
+  // 2D 試用:手指拖動 = 轉頭 / 點頭
+  var drag = null;
+  renderer.domElement.addEventListener('pointerdown', function (e) { drag = { x: e.clientX, y: e.clientY, yaw: yaw, pitch: pitch }; });
+  window.addEventListener('pointermove', function (e) {
+    if (!drag || vr) return;
+    var k = 90 / Math.max(window.innerHeight, 1);
+    yaw = drag.yaw - (e.clientX - drag.x) * k;
+    pitch = Math.max(-80, Math.min(80, drag.pitch + (e.clientY - drag.y) * k));
+  });
+  window.addEventListener('pointerup', function () { drag = null; });
+  renderer.domElement.addEventListener('dblclick', function () { window.vrKnock(); });
+
+  function resize() { renderer.setSize(window.innerWidth, window.innerHeight); }
+  window.addEventListener('resize', resize);
+  resize();
+
+  var last = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    // 頭動的速度(度 / 秒),太快會提醒
+    if (lastHead) {
+      var v = Math.max(Math.abs(yaw - lastHead[0]), Math.abs(pitch - lastHead[1]), Math.abs(roll - lastHead[2])) / Math.max(dt, 0.001);
+      speed = speed * 0.8 + v * 0.2;
+    }
+    lastHead = [yaw, pitch, roll];
+    poseCoach(dt, now / 1000);
+    head.rotation.set(pitch * DEG, -yaw * DEG, -roll * DEG, 'YXZ');
+    var w = window.innerWidth, h = window.innerHeight;
+    if (vr) {
+      [camL, camR].forEach(function (cam) { cam.fov = vfov; cam.aspect = w / h; cam.updateProjectionMatrix(); });
+      renderer.setScissorTest(true);
+      renderer.setViewport(0, 0, w / 2, h); renderer.setScissor(0, 0, w / 2, h);
+      renderer.render(scene, camL);
+      renderer.setViewport(w / 2, 0, w / 2, h); renderer.setScissor(w / 2, 0, w / 2, h);
+      renderer.render(scene, camR);
+      renderer.setScissorTest(false);
+    } else {
+      camM.aspect = w / h; camM.updateProjectionMatrix();
+      renderer.setViewport(0, 0, w, h);
+      renderer.render(scene, camM);
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -83,7 +83,18 @@ class WebPresentation(
     var onMapError: (String) -> Unit = {}
     /** 網頁的繪製程序結束了;參數 = 最後的網址、是否是網頁自己當掉(false = 被系統關掉,多半是記憶體不足) */
     var onRendererGone: (String?, Boolean) -> Unit = { _, _ -> }
-    private var lastUrl: String? = null
+    @Volatile private var lastUrl: String? = null
+    /** App 內建頁面要朗讀一段話(健身教練);參數 = 文字、編號(唸完回報 window.vrSaid(編號)) */
+    var onSpeak: (String, String) -> Unit = { _, _ -> }
+
+    /** 給 App 內建頁面用的介面(window.vrApp);一般網站呼叫會被忽略 */
+    private inner class AppBridge {
+        @android.webkit.JavascriptInterface
+        fun say(text: String, id: String) {
+            if (lastUrl?.startsWith(APP_ORIGIN) != true) return
+            onSpeak(text.take(300), id.take(20))
+        }
+    }
     private val mapErrorsSeen = HashSet<String>()
 
     // 內建頁面用 https://appassets.androidplatform.net/assets/… 提供(金鑰可限定只給這個網址用)
@@ -151,6 +162,7 @@ class WebPresentation(
         root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
 
         webView = WebView(context)
+        webView.addJavascriptInterface(AppBridge(), "vrApp")
         // 網頁畫在虛擬螢幕上,系統可能以為它「看不見」而優先關掉;要求一律當成重要程序
         webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         with(webView.settings) {
@@ -402,8 +414,8 @@ class WebPresentation(
     fun run(code: String, cb: ((String?) -> Unit)? = null) = js(code, cb)
 
     /** 空中遊覽:轉頭控制 3D 地圖看的方向(度,向右為正、向上為正) */
-    fun lookAt(right: Float, up: Float) {
-        js("window.vrLook&&vrLook($right,$up)")
+    fun lookAt(right: Float, up: Float, tilt: Float = 0f) {
+        js("window.vrLook&&vrLook($right,$up,$tilt)")
     }
 
     /**
