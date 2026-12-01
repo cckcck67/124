@@ -229,21 +229,51 @@ document.getElementById('bForget').onclick = () => {
 
 // ---------------- Gemini ----------------
 function key() { try { return (window.vrApp && window.vrApp.geminiKey()) || ''; } catch (e) { return ''; } }
+// 金鑰可用的模型:對話用 flash、語音用 tts。穩定版優先(預覽版在免費方案常常忙碌 503),
+// 失敗(忙碌 / 額度 / 找不到)就換下一個;用成功的記下來,下次先試
+let textModels = [], ttsModels = [];
 let textModel = load('xh_textModel', ''), ttsModel = load('xh_ttsModel', '');
-/** 從金鑰可用的模型裡挑:對話用最新的 flash(不用 lite / 預覽版優先),語音用 tts */
 async function pickModels() {
-  if (textModel && ttsModel) return;
+  if (textModels.length) return;
   const res = await fetch(API + 'models?pageSize=200&key=' + encodeURIComponent(key()));
-  if (!res.ok) throw new Error('金鑰無法使用(' + res.status + ')');
+  if (!res.ok) throw new Error(res.status === 400 || res.status === 403 ? '金鑰無法使用,請檢查設定裡的 Gemini 金鑰' : '連不上 Google(' + res.status + ')');
   const list = ((await res.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'));
   const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
-  const score = n => ver(n) * 10 - (/preview|exp/.test(n) ? 1 : 0) - (/lite/.test(n) ? 3 : 0);
-  const pick = arr => arr.sort((a, b) => score(b.name) - score(a.name))[0];
-  const text = pick(list.filter(m => /gemini-.*flash/.test(m.name) && !/tts|image|audio|live|embed|thinking/.test(m.name)));
-  const tts = pick(list.filter(m => /tts/.test(m.name)));
-  textModel = text ? text.name : 'models/gemini-2.5-flash';
-  ttsModel = tts ? tts.name : '';
-  save('xh_textModel', textModel); save('xh_ttsModel', ttsModel);
+  const score = n => (/preview|exp/.test(n) ? 0 : 100) + ver(n) * 10 - (/lite/.test(n) ? 3 : 0);
+  const order = arr => arr.map(m => m.name).sort((a, b) => score(b) - score(a));
+  textModels = order(list.filter(m => /gemini-.*flash/.test(m.name) && !/tts|image|audio|live|embed|thinking/.test(m.name)));
+  ttsModels = order(list.filter(m => /tts/.test(m.name)));
+  if (!textModels.length) textModels = ['models/gemini-2.5-flash', 'models/gemini-2.5-flash-lite'];
+  // 上次成功的排第一
+  [[textModels, textModel], [ttsModels, ttsModel]].forEach(([arr, ok]) => {
+    const k = arr.indexOf(ok); if (k > 0) { arr.splice(k, 1); arr.unshift(ok); }
+  });
+}
+
+/** 依序試每個模型;忙碌(503 / 500)同一個再試一次,額度(429)或找不到(404)直接換下一個 */
+async function callModels(models, body, remember) {
+  let lastStatus = 0, lastMsg = '';
+  for (const m of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let res;
+      try {
+        res = await fetch(API + m + ':generateContent?key=' + encodeURIComponent(key()), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+      } catch (e) { lastStatus = -1; break; }
+      if (res.ok) { remember(m); return await res.json(); }
+      lastStatus = res.status;
+      try { lastMsg = ((await res.json()).error || {}).message || ''; } catch (e) {}
+      if (res.status >= 500) { await sleep(1200); continue; }
+      break;
+    }
+  }
+  const err = new Error(lastStatus === 429 ? '今天的免費額度用完了,明天再聊'
+    : lastStatus === -1 ? '網路好像斷了,等一下再試'
+    : lastStatus >= 500 ? 'Google 那邊現在很忙,等一下再拍兩下試試'
+    : '小慧連不上(' + lastStatus + ')' + (lastMsg ? ':' + lastMsg.slice(0, 80) : ''));
+  err.status = lastStatus;
+  throw err;
 }
 
 function systemPrompt() {
@@ -287,14 +317,7 @@ async function askGemini(userText) {
       },
     },
   };
-  const res = await fetch(API + textModel + ':generateContent?key=' + encodeURIComponent(key()), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    if (res.status === 404) { textModel = ''; save('xh_textModel', ''); }
-    throw new Error(res.status === 429 ? '今天的免費額度用完了,明天再聊' : '小慧連不上(' + res.status + ')');
-  }
-  const data = await res.json();
+  const data = await callModels(textModels, body, m => { if (m !== textModel) { textModel = m; save('xh_textModel', m); } });
   const t = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
   const o = JSON.parse(t);
   // 記下對話(只留最近 20 句)
@@ -311,7 +334,7 @@ async function askGemini(userText) {
 
 /** Gemini 語音:回傳 24kHz 16 位元 PCM;失敗回傳 null(改用手機內建語音) */
 async function synth(text) {
-  if (!ttsModel) return null;
+  if (!ttsModels.length) return null;
   const voice = document.getElementById('voice').value || VOICES[0];
   const body = {
     contents: [{ parts: [{ text: '用台灣口音、30 多歲女生溫柔自然的聊天語氣,像跟家人說話一樣說:' + text }] }],
@@ -321,11 +344,8 @@ async function synth(text) {
     },
   };
   try {
-    const res = await fetch(API + ttsModel + ':generateContent?key=' + encodeURIComponent(key()), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-    if (!res.ok) return null;
-    const part = (await res.json())?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+    const data = await callModels(ttsModels, body, m => { if (m !== ttsModel) { ttsModel = m; save('xh_ttsModel', m); } });
+    const part = data?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
     if (!part) return null;
     const rate = parseInt((part.inlineData.mimeType.match(/rate=(\d+)/) || [0, 24000])[1]);
     const bin = atob(part.inlineData.data);
