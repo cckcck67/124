@@ -62,7 +62,7 @@ class CinemaMate(
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 40f; isFakeBoldText = true; color = Color.WHITE }
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xC0100C08.toInt() }
 
-    /** 讀圖片:自己選的(filesDir/companion/*.png),沒有就用內建的 */
+    /** 讀圖片:自己選的(filesDir/companion 裡的 png),沒有就用內建的 */
     fun loadPhotos() {
         val own = photoDir(ctx).listFiles { f -> f.name.endsWith(".png") }?.sortedBy { it.name }.orEmpty()
         photos = if (own.isNotEmpty()) own.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
@@ -130,8 +130,10 @@ class CinemaMate(
         runJs("document.querySelectorAll('video').forEach(function(x){x.volume=$v;})", null)
 
     // ---------------- 聽你說話(可以停頓) ----------------
-    @Volatile var listening = false; private set
-    @Volatile var speaking = false; private set
+    @Volatile var listening = false
+        private set
+    @Volatile var speaking = false
+        private set
     private var busy = false
     private var heard = ""
     private var gotMore = false
@@ -300,8 +302,8 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
                 val gc = JSONObject(body.getJSONObject("generationConfig").toString())
                 vars[vi]?.let { gc.put("thinkingConfig", it) }
                 val b = JSONObject(body.toString()).put("generationConfig", gc)
-                val code: Int
-                val text: String
+                var code = 0
+                var text = ""
                 try {
                     val c = URL("$API$m:generateContent?key=" + key()).openConnection() as HttpURLConnection
                     c.connectTimeout = 8000; c.readTimeout = timeoutMs
