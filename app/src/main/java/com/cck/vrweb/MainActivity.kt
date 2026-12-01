@@ -456,6 +456,7 @@ class MainActivity : Activity(), SensorEventListener {
             })
             addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
             addRow(settingRow("小慧的聲音:" + companion.voice() + "(點一下選擇、試聽)") { chooseCompanionVoice() })
+            addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
@@ -1188,6 +1189,39 @@ class MainActivity : Activity(), SensorEventListener {
             .create()
         d2.setOnDismissListener { hideSystemBars() }
         d2.show()
+    }
+
+    /** 小慧的大小 / 高低 / 左右:拉了馬上套用(戴上盒子就看得到),每張照片已自動切到人的範圍 */
+    private fun adjustCompanion() {
+        val (size0, up0, ang0) = companion.placement()
+        var size = size0; var up = up0; var ang = ang0
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 8) }
+        fun slider(label: (Int) -> String, min: Int, max: Int, v: Int, set: (Int) -> Unit) {
+            val tv = TextView(this).apply { textSize = 17f; text = label(v) }
+            val sb = android.widget.SeekBar(this).apply {
+                this.max = max - min; progress = v - min
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                        tv.text = label(p + min); set(p + min); companion.setPlacement(size, up, ang)
+                    }
+                    override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
+                    override fun onStopTrackingTouch(s: android.widget.SeekBar?) {}
+                })
+            }
+            box.addView(tv); box.addView(sb, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 28 })
+        }
+        slider({ "大小(越大越近):$it%" }, 50, 200, size) { size = it }
+        slider({ "高低:" + (if (it > 0) "往上 $it 度" else if (it < 0) "往下 ${-it} 度" else "預設") }, -20, 20, up) { up = it }
+        slider({ "在左邊幾度:$it 度(越小越靠近螢幕)" }, 40, 100, ang) { ang = it }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("小慧的大小和位置")
+            .setView(box)
+            .setPositiveButton("好", null)
+            .setNeutralButton("恢復預設") { _, _ -> companion.setPlacement(100, 0, 80); toast("已恢復預設") }
+            .setNegativeButton("取消") { _, _ -> companion.setPlacement(size0, up0, ang0) }
+            .create()
+        dlg.setOnDismissListener { hideSystemBars() }
+        dlg.show()
     }
 
     private fun showCompanionSettings() {

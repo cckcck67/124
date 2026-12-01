@@ -65,12 +65,50 @@ class CinemaMate(
     /** 讀圖片:自己選的(filesDir/companion 裡的 png),沒有就用內建的 */
     fun loadPhotos() {
         val own = photoDir(ctx).listFiles { f -> f.name.endsWith(".png") }?.sortedBy { it.name }.orEmpty()
-        photos = if (own.isNotEmpty()) own.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
+        val raw = if (own.isNotEmpty()) own.mapNotNull { BitmapFactory.decodeFile(it.absolutePath) }
         else (0 until 3).mapNotNull { i ->
             try { ctx.assets.open("companion/$i.png").use { BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
         }
+        photos = raw.map { cropToPerson(it) }
         poseIdx = 0
+        applyPlacement()
         redraw()
+    }
+
+    /** 每張照片都切到「人」的範圍(去掉透明的空白),這樣不同照片放進來大小才會差不多 */
+    private fun cropToPerson(b: Bitmap): Bitmap {
+        if (!b.hasAlpha()) return b
+        val w = b.width; val h = b.height
+        val px = IntArray(w * h)
+        b.getPixels(px, 0, w, 0, 0, w, h)
+        var l = w; var t = h; var rr = -1; var bt = -1
+        for (y in 0 until h) for (x in 0 until w) if ((px[y * w + x] ushr 24) > 40) {
+            if (x < l) l = x; if (x > rr) rr = x; if (y < t) t = y; if (y > bt) bt = y
+        }
+        if (rr < l || bt < t) return b
+        if (rr - l + 1 >= w - 2 && bt - t + 1 >= h - 2) return b
+        return Bitmap.createBitmap(b, l, t, rr - l + 1, bt - t + 1)
+    }
+
+    // ---------------- 位置(大小 / 高低 / 左右,設定裡可以自己調) ----------------
+    /** 大小(%,越大越近)、高低(度,正 = 往上)、在左邊幾度 */
+    fun placement() = Triple(prefs.getInt("compSize", 100), prefs.getInt("compUp", 0), prefs.getInt("compAngle", 80))
+
+    fun setPlacement(size: Int, up: Int, angle: Int) {
+        prefs.edit().putInt("compSize", size).putInt("compUp", up).putInt("compAngle", angle).apply()
+        applyPlacement()
+    }
+
+    private fun applyPlacement() {
+        val (size, up, angle) = placement()
+        val k = size / 100f
+        // 預設:左邊 80 度、半寬 0.36、半高 0.60(弧度);放大時以下緣(椅子)為準往上長,像坐著的人變近
+        val hw = 0.36f * k; val hh = 0.60f * k
+        val bottom = -0.06f - 0.60f
+        val cy = bottom + hh + Math.toRadians(up.toDouble()).toFloat()
+        renderer.compRect = floatArrayOf(-Math.toRadians(angle.toDouble()).toFloat(), cy, hw, hh)
+        // 越大 = 越近:兩眼的差距也跟著變大
+        renderer.compNear = 0.043f * k
     }
 
     private fun redraw() {
