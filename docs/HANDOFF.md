@@ -81,7 +81,8 @@
 - 人物:TalkingHead 1.8.2(MIT,`assets/talkinghead/`)avatarOnly 模式 + `models/brunette.glb`(Ready Player Me,CC BY-NC 4.0 非商業);three.js r186 模組版在 `assets/lib3/`(不用 importmap:talkinghead 和 addons 裡的 `'three'` 已改成相對路徑,更新版本時要再改一次)。網頁錯誤經 `vrApp.log` 記進閃退紀錄(「內建網頁錯誤」)。App 回應 `.mjs/.js` 時強制 `text/javascript`(WebPresentation `shouldInterceptRequest`)
 - 坐姿:把 TalkingHead 的所有姿勢換成自訂的椅子坐姿(大腿 / 小腿 -1.57、前臂 ±1.35),人物整體往前移 0.45 公尺,椅子對齊臀部實際位置
 - 大腦:Gemini API(免費方案,金鑰 prefs `geminiKey`,網頁經 `window.vrApp.geminiKey()` 取得,只給 App 內建網址);模型清單:穩定版優先、預覽版在後(免費方案預覽版常 503),`callModels` 依序試,5xx 同一個重試一次、429 / 404 換下一個,成功的記在 `xh_textModel` / `xh_ttsModel`;回 JSON(reply / mood / gesture / remember);記憶存在網頁 localStorage(`xh_facts` 最多 40 條、`xh_history` 最近 20 句)
-- 聲音:Gemini 語音合成(tts 模型,女聲可選 Leda / Aoede / Kore…)→ TalkingHead `speakAudio`;中文沒有嘴型模組,依字輪流套嘴型。失敗時改用手機內建語音(`vrApp.say`)
+- 速度:對話請求帶 `thinkingConfig`(2.5:`thinkingBudget 0`;3 以後:`thinkingLevel low`,模型不接受就不帶再試),每次最多 20 秒;語音最多 12 秒、只試前 2 個 tts 模型
+- 聲音:Gemini 語音合成(只送要說的話,不要加風格指示,會被唸出來;tts 模型,女聲可選 Leda / Aoede / Kore…)→ TalkingHead `speakAudio`;中文沒有嘴型模組,依字輪流套嘴型。失敗時改用手機內建語音(`vrApp.say`)
 - 聽你說話:Android SpeechRecognizer(zh-TW、即時字幕),`vrApp.listen()` → `vrHeard(文字, 是否說完)` / `vrListenEnd(原因)`;需要麥克風權限(進入時詢問)
 - 流程:進 VR 約 5.5 秒後小慧先打招呼 → 說完自動聽你說(沒聽到兩次就停,拍兩下再說)→ 拍兩下:她在說話時打斷,否則開始聽
 - 心得(3D 立體試作):只有人物自己動、沒有互動,體驗平凡;健身教練:戴盒子做運動太重 → 都取消

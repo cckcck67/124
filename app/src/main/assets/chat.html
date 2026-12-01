@@ -33,6 +33,7 @@
     <span>聲音</span><select id="voice"></select>
     <button id="bForget">清除記憶</button>
   </div>
+  <div id="timing" style="font-size:12px;color:#8fb8d8;text-align:center"></div>
   <div id="credit">人物:TalkingHead(MIT)・avatar 來自 Ready Player Me(CC BY-NC 4.0,非商業使用)</div>
 </div>
 <script>
@@ -281,26 +282,41 @@ async function pickModels() {
   });
 }
 
-/** 依序試每個模型;忙碌(503 / 500)同一個再試一次,額度(429)或找不到(404)直接換下一個 */
-async function callModels(models, body, remember) {
+/** 關掉「先思考再回答」(聊天用不到,只會變慢):2.5 用 thinkingBudget 0,3 以後用最低的思考等級 */
+function fastConfig(m, gc) {
+  if (!gc || gc.responseModalities) return gc;   // 語音合成不用
+  const v = parseFloat((m.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+  return Object.assign({}, gc, { thinkingConfig: v >= 3 ? { thinkingLevel: 'low' } : { thinkingBudget: 0 } });
+}
+
+/** 依序試每個模型;忙碌(503 / 500)同一個再試一次,額度(429)或找不到(404)直接換下一個;
+ *  timeoutMs = 每次最多等多久(超過就換下一個) */
+async function callModels(models, body, remember, timeoutMs) {
   let lastStatus = 0, lastMsg = '';
   for (const m of models) {
+    let fast = true;   // 第一次關掉思考;模型不接受這個設定(400)就不帶再試
     for (let attempt = 0; attempt < 2; attempt++) {
       let res;
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), timeoutMs || 30000);
+      const b = fast ? Object.assign({}, body, { generationConfig: fastConfig(m, body.generationConfig) }) : body;
       try {
         res = await fetch(API + m + ':generateContent?key=' + encodeURIComponent(key()), {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal: ctl.signal,
         });
-      } catch (e) { lastStatus = -1; break; }
+      } catch (e) { clearTimeout(timer); lastStatus = ctl.signal.aborted ? -2 : -1; break; }
+      clearTimeout(timer);
       if (res.ok) { remember(m); return await res.json(); }
       lastStatus = res.status;
       try { lastMsg = ((await res.json()).error || {}).message || ''; } catch (e) {}
-      if (res.status >= 500) { await sleep(1200); continue; }
+      if (res.status === 400 && fast && /think/i.test(lastMsg)) { fast = false; continue; }
+      if (res.status >= 500) { await sleep(800); continue; }
       break;
     }
   }
   const err = new Error(lastStatus === 429 ? '今天的免費額度用完了,明天再聊'
     : lastStatus === -1 ? '網路好像斷了,等一下再試'
+    : lastStatus === -2 ? 'Google 回得太慢了,等一下再拍兩下試試'
     : lastStatus >= 500 ? 'Google 那邊現在很忙,等一下再拍兩下試試'
     : '小慧連不上(' + lastStatus + ')' + (lastMsg ? ':' + lastMsg.slice(0, 80) : ''));
   err.status = lastStatus;
@@ -348,7 +364,7 @@ async function askGemini(userText) {
       },
     },
   };
-  const data = await callModels(textModels, body, m => { if (m !== textModel) { textModel = m; save('xh_textModel', m); } });
+  const data = await callModels(textModels, body, m => { if (m !== textModel) { textModel = m; save('xh_textModel', m); } }, 20000);
   const t = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
   const o = JSON.parse(t);
   // 記下對話(只留最近 20 句)
@@ -368,14 +384,15 @@ async function synth(text) {
   if (!ttsModels.length) return null;
   const voice = document.getElementById('voice').value || VOICES[0];
   const body = {
-    contents: [{ parts: [{ text: '用台灣口音、30 多歲女生溫柔自然的聊天語氣,像跟家人說話一樣說:' + text }] }],
+    contents: [{ parts: [{ text }] }],   // 只送要說的話(加說話風格的指示會被唸出來)
     generationConfig: {
       responseModalities: ['AUDIO'],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
     },
   };
   try {
-    const data = await callModels(ttsModels, body, m => { if (m !== ttsModel) { ttsModel = m; save('xh_ttsModel', m); } });
+    // 語音最多等 12 秒,太慢就改用手機內建語音,不讓你一直等
+    const data = await callModels(ttsModels.slice(0, 2), body, m => { if (m !== ttsModel) { ttsModel = m; save('xh_ttsModel', m); } }, 12000);
     const part = data?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
     if (!part) return null;
     const rate = parseInt((part.inlineData.mimeType.match(/rate=(\d+)/) || [0, 24000])[1]);
@@ -418,7 +435,10 @@ async function say(o) {
   speaking = true;
   th.setMood(MOODS.includes(o.mood) ? o.mood : 'neutral');
   show(o.reply);
+  const t0 = performance.now();
   const buf = await synth(o.reply);
+  timing.voice = (performance.now() - t0) / 1000;
+  showTiming();
   if (o.gesture && o.gesture !== 'none') th.playGesture(o.gesture, 2.5);
   if (buf) {
     const r = visemesFor(o.reply, buf.duration * 1000);
@@ -478,6 +498,13 @@ function listen() {
 
 // ---------------- 一來一往 ----------------
 let busy = false, started = false;
+// 計時(畫面下方小字):回覆幾秒、語音幾秒,方便知道慢在哪裡
+const timing = { reply: 0, voice: 0 };
+function showTiming() {
+  const el = document.getElementById('timing');
+  if (el) el.textContent = '回覆 ' + timing.reply.toFixed(1) + ' 秒・語音 ' + timing.voice.toFixed(1) + ' 秒' +
+    (textModel ? '(' + textModel.replace('models/', '') + ')' : '');
+}
 async function turn(userText) {
   if (busy) return;
   if (!await waitAvatar()) return;
@@ -485,7 +512,9 @@ async function turn(userText) {
   show('哥:' + userText + '\n…', '#b8f0ff');
   th.lookAtCamera(3000);
   try {
+    const t0 = performance.now();
     const o = await askGemini(userText);
+    timing.reply = (performance.now() - t0) / 1000;
     busy = false;
     await say(o);
     setTimeout(listen, 400);   // 說完自動聽你回話
