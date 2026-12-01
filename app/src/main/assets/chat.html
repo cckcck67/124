@@ -271,46 +271,69 @@ async function pickModels() {
   if (!res.ok) throw new Error(res.status === 400 || res.status === 403 ? '金鑰無法使用,請檢查設定裡的 Gemini 金鑰' : '連不上 Google(' + res.status + ')');
   const list = ((await res.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'));
   const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
-  const score = n => (/preview|exp/.test(n) ? 0 : 100) + ver(n) * 10 - (/lite/.test(n) ? 3 : 0);
+  // lite 回得比較快,小慧一次只說兩三句,lite 就夠用 → lite 排前面
+  const score = n => (/preview|exp/.test(n) ? 0 : 100) + ver(n) * 10 + (/lite/.test(n) ? 3 : 0);
   const order = arr => arr.map(m => m.name).sort((a, b) => score(b) - score(a));
   textModels = order(list.filter(m => /gemini-.*flash/.test(m.name) && !/tts|image|audio|live|embed|thinking/.test(m.name)));
   ttsModels = order(list.filter(m => /tts/.test(m.name)));
   if (!textModels.length) textModels = ['models/gemini-2.5-flash', 'models/gemini-2.5-flash-lite'];
   // 上次成功的排第一
-  [[textModels, textModel], [ttsModels, ttsModel]].forEach(([arr, ok]) => {
+  [[ttsModels, ttsModel]].forEach(([arr, ok]) => {   // 對話模型照「lite 優先」排,不照上次
     const k = arr.indexOf(ok); if (k > 0) { arr.splice(k, 1); arr.unshift(ok); }
   });
 }
 
-/** 關掉「先思考再回答」(聊天用不到,只會變慢):2.5 用 thinkingBudget 0,3 以後用最低的思考等級 */
-function fastConfig(m, gc) {
-  if (!gc || gc.responseModalities) return gc;   // 語音合成不用
+/** 「少思考」的設定(聊天不需要深度思考,只會變慢)。各模型接受的寫法不同,依序試,
+ *  模型回「設定錯誤」(400)就換下一種;成功的那一種記下來(xh_think),下次直接用。最後一種 = 不帶設定 */
+function thinkVariants(m) {
   const v = parseFloat((m.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
-  return Object.assign({}, gc, { thinkingConfig: v >= 3 ? { thinkingLevel: 'low' } : { thinkingBudget: 0 } });
+  return v >= 3
+    ? [{ thinkingLevel: 'minimal' }, { thinkingLevel: 'low' }, { thinkingBudget: 0 }, null]
+    : [{ thinkingBudget: 0 }, null];
 }
+let thinkOk = load('xh_think', {});
+let trace = [];   // 這次每一個嘗試的結果(畫面下方小字)
 
-/** 依序試每個模型;忙碌(503 / 500)同一個再試一次,額度(429)或找不到(404)直接換下一個;
- *  timeoutMs = 每次最多等多久(超過就換下一個) */
+/** 依序試每個模型;忙碌(5xx)同一個再試一次,額度(429)、找不到(404)、太慢都換下一個;
+ *  timeoutMs = 每次最多等多久 */
 async function callModels(models, body, remember, timeoutMs) {
   let lastStatus = 0, lastMsg = '';
+  const isText = !body.generationConfig.responseModalities;
   for (const m of models) {
-    let fast = true;   // 第一次關掉思考;模型不接受這個設定(400)就不帶再試
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let res;
+    const short = m.replace('models/gemini-', '');
+    const vars = isText ? thinkVariants(m) : [null];
+    let vi = isText ? Math.min(thinkOk[m] || 0, vars.length - 1) : 0;
+    let busyRetry = 0;
+    while (true) {
+      const gc = vars[vi] ? Object.assign({}, body.generationConfig, { thinkingConfig: vars[vi] }) : body.generationConfig;
+      const b = Object.assign({}, body, { generationConfig: gc });
       const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), timeoutMs || 30000);
-      const b = fast ? Object.assign({}, body, { generationConfig: fastConfig(m, body.generationConfig) }) : body;
+      const timer = setTimeout(() => ctl.abort(), timeoutMs || 15000);
+      const t0 = performance.now();
+      let res;
       try {
         res = await fetch(API + m + ':generateContent?key=' + encodeURIComponent(key()), {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal: ctl.signal,
         });
-      } catch (e) { clearTimeout(timer); lastStatus = ctl.signal.aborted ? -2 : -1; break; }
+      } catch (e) {
+        clearTimeout(timer);
+        lastStatus = ctl.signal.aborted ? -2 : -1;
+        trace.push(short + ':' + (lastStatus === -2 ? '逾時' : '斷線'));
+        break;
+      }
       clearTimeout(timer);
-      if (res.ok) { remember(m); return await res.json(); }
+      const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      if (res.ok) {
+        trace.push(short + ':ok ' + sec + 's');
+        if (isText && thinkOk[m] !== vi) { thinkOk[m] = vi; save('xh_think', thinkOk); }
+        remember(m);
+        return await res.json();
+      }
       lastStatus = res.status;
       try { lastMsg = ((await res.json()).error || {}).message || ''; } catch (e) {}
-      if (res.status === 400 && fast && /think/i.test(lastMsg)) { fast = false; continue; }
-      if (res.status >= 500) { await sleep(800); continue; }
+      trace.push(short + ':' + res.status);
+      if (res.status === 400 && vi < vars.length - 1) { vi++; continue; }   // 這種「少思考」寫法不接受,換下一種
+      if (res.status >= 500 && busyRetry++ < 1) { await sleep(800); continue; }
       break;
     }
   }
@@ -364,7 +387,7 @@ async function askGemini(userText) {
       },
     },
   };
-  const data = await callModels(textModels, body, m => { if (m !== textModel) { textModel = m; save('xh_textModel', m); } }, 20000);
+  const data = await callModels(textModels, body, m => { if (m !== textModel) { textModel = m; save('xh_textModel', m); } }, 15000);
   const t = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
   const o = JSON.parse(t);
   // 記下對話(只留最近 20 句)
@@ -503,7 +526,7 @@ const timing = { reply: 0, voice: 0 };
 function showTiming() {
   const el = document.getElementById('timing');
   if (el) el.textContent = '回覆 ' + timing.reply.toFixed(1) + ' 秒・語音 ' + timing.voice.toFixed(1) + ' 秒' +
-    (textModel ? '(' + textModel.replace('models/', '') + ')' : '');
+    (trace.length ? '〔' + trace.join(' → ') + '〕' : '');
 }
 async function turn(userText) {
   if (busy) return;
@@ -513,6 +536,7 @@ async function turn(userText) {
   th.lookAtCamera(3000);
   try {
     const t0 = performance.now();
+    trace = [];
     const o = await askGemini(userText);
     timing.reply = (performance.now() - t0) / 1000;
     busy = false;
