@@ -43,10 +43,6 @@ class StartupTest {
         findButton(root, "VR")!!.performClick()
         a.onBackPressed()
         a.onBackPressed()                                  // → 首頁
-        findButton(root, "和小慧聊天")!!.performClick()      // 和小慧聊天
-        findButton(root, "VR")!!.performClick()
-        a.onBackPressed()
-        a.onBackPressed()                                  // → 首頁
         findButton(root, "我的影片")!!.performClick()       // 我的影片清單
         a.onBackPressed()
         findButton(root, "設定")!!.performClick()        // 設定頁

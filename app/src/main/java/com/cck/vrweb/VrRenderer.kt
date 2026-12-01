@@ -395,8 +395,8 @@ class VrRenderer(
     // 電影院陪看:小慧的圖片 + 字幕(在主執行緒畫好,下一格上傳)
     @Volatile var showCompanion = false
     /** 圖片在空間中的位置:[中心經度, 中心緯度, 半寬, 半高](弧度;經度負 = 左邊) */
-    // 坐在左邊隔壁:左邊約 80 度、臉大約和眼睛同高;圖片上面 200 是字幕(在她頭上方)
-    @Volatile var compRect = floatArrayOf(-1.40f, -0.27f, 0.37f, 0.62f)
+    // 坐在左邊隔壁(半身照):左邊約 80 度、臉大約和眼睛同高;圖片上面 200 是字幕(在她頭上方)
+    @Volatile var compRect = floatArrayOf(-1.40f, -0.06f, 0.36f, 0.60f)
     /** 她離你多近:兩眼各偏移的角度(弧度);0.043 ≈ 0.75 公尺 */
     @Volatile var compNear = 0.043f
     private var compTex = 0

@@ -78,12 +78,6 @@ object Hud {
                 p.addRoundRect(r(6f, 14f, 58f, 50f), 3f, 3f, Path.Direction.CW)
                 p.moveTo(27f, 24f); p.lineTo(27f, 40f); p.lineTo(40f, 32f); p.close()
             }
-            "chat" -> {      // 對話框(和小慧聊天)
-                p.addRoundRect(r(6f, 10f, 58f, 44f), 8f, 8f, Path.Direction.CW)
-                p.moveTo(18f, 44f); p.lineTo(14f, 56f); p.lineTo(28f, 44f)
-                p.moveTo(18f, 24f); p.lineTo(46f, 24f)
-                p.moveTo(18f, 32f); p.lineTo(38f, 32f)
-            }
             "pencil" -> {
                 p.moveTo(12f, 52f); p.lineTo(18f, 36f); p.lineTo(44f, 10f); p.lineTo(54f, 20f)
                 p.lineTo(28f, 46f); p.close()

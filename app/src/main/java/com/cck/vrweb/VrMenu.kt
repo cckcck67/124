@@ -83,7 +83,6 @@ class VrMenu {
             BTN_RECENTER, BTN_SETTINGS)
         /** 空中遊覽用的按鈕(設定也是空中遊覽自己的,和影片分開) */
         // 給長輩、小孩用:速度、高度直接放在第一層
-        val MODEL_BUTTONS = intArrayOf(BTN_POSTURE, BTN_RECENTER, BTN_SETTINGS)   // 3D 立體
         val FLIGHT_BUTTONS = intArrayOf(BTN_POSTURE, BTN_FLY_PAUSE, BTN_FLY_NEXT, BTN_FLY_LAND,
             BTN_FLY_SLOWER, BTN_FLY_FASTER, BTN_FLY_LOWER, BTN_FLY_HIGHER, BTN_RECENTER, BTN_SETTINGS)
 

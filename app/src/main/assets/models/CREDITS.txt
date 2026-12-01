@@ -1,9 +1,0 @@
-brunette.glb
-  Example avatar from TalkingHead (https://github.com/met4citizen/TalkingHead), created at Ready Player Me.
-  License: CC BY-NC 4.0 (non-commercial use only). Replace with a commercially licensed avatar before any commercial release.
-
-talkinghead/ (talkinghead.mjs, dynamicbones.mjs, retargeter.mjs, lipsync-en.mjs, playback-worklet.js)
-  TalkingHead 1.8.2 by Mika Suominen, MIT License (talkinghead/LICENSE.txt)
-
-lib3/ (three.module.js, three.core.js, addons/)
-  three.js r186, MIT License (lib3/three-LICENSE.txt)

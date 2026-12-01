@@ -67,14 +67,12 @@ class MainActivity : Activity(), SensorEventListener {
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
-        const val CHAT_URL = WebPresentation.APP_ORIGIN + "/assets/chat.html"
 
         // 目前的功能畫面
         const val SCREEN_HOME = 0
         const val SCREEN_WEB = 1
         const val SCREEN_FLIGHT = 2
         const val SCREEN_VIDEO = 3
-        const val SCREEN_MODEL = 4   // 和小慧聊天(原本的 3D 立體)
 
         const val REQ_PICK_VIDEO = 11
         const val REQ_PICK_COMP = 12
@@ -374,7 +372,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile("網頁瀏覽", "YouTube・各種網站", "globe", "01 // WEB", true) { goWeb() },
             tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "02 // FLIGHT", true) { goFlight() },
             tile("我的影片", "手機裡的 3D / 360 影片", "video", "03 // VIDEO", true) { showMyVideos() },
-            tile("和小慧聊天", "用說的・會表情和手勢", "chat", "04 // TALK", true) { goModel() },
+            tile("編輯旅程", "即將推出", "pencil", "04 // LOCKED", false) { toast("編輯旅程還在規劃中,敬請期待") },
         )
         for (r in 0 until 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -457,7 +455,8 @@ class MainActivity : Activity(), SensorEventListener {
                 showSettings()
             })
             addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
-            addRow(settingRow("Gemini 金鑰(和小慧聊天):" +
+            addRow(settingRow("小慧的聲音:" + companion.voice() + "(點一下選擇、試聽)") { chooseCompanionVoice() })
+            addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
@@ -688,7 +687,6 @@ class MainActivity : Activity(), SensorEventListener {
                 saveWebUrl()
             }
             SCREEN_FLIGHT, SCREEN_VIDEO -> loadInWeb("about:blank")
-            SCREEN_MODEL -> { stopChatAudio(); loadInWeb("about:blank") }
         }
         screen = SCREEN_HOME
         subScreen = false
@@ -728,25 +726,6 @@ class MainActivity : Activity(), SensorEventListener {
         updateTopBar()
     }
 
-    /** 3D 立體(試作):網頁自己畫左右兩眼,VR 用左右3D 模式、轉頭 1 比 1 */
-    private fun goModel() {
-        screen = SCREEN_MODEL
-        subScreen = false
-        showOverlay(null)
-        titleLabel.text = "和小慧聊天"
-        askMicPermission()
-        menu.buttons = VrMenu.MODEL_BUTTONS
-        applySettings()
-        loadInWeb(CHAT_URL)
-        updateTopBar()
-    }
-
-    /** 網頁自己畫左右兩眼的頁面(3D 立體) */
-    private fun isStereoPage() = screen == SCREEN_MODEL
-
-    private fun sendModelConfig() {
-        if (isStereoPage()) presentation?.run("window.vrModelConfig&&vrModelConfig($vrMode,${renderer.flatVfovDeg()})")
-    }
 
     private fun playVideo(uri: Uri, name: String) {
         screen = SCREEN_VIDEO
@@ -1056,7 +1035,7 @@ class MainActivity : Activity(), SensorEventListener {
     // ---------------- Google 金鑰(空中遊覽) ----------------
 
     /** 輸入 Google 地圖的 API 金鑰;只存在手機裡,不會放到 GitHub */
-    /** Gemini 金鑰(和小慧聊天);只存在手機裡 */
+    /** Gemini 金鑰(電影院陪看);只存在手機裡 */
     private fun askGeminiKey() {
         hideKeyboard()
         val et = EditText(this).apply {
@@ -1067,12 +1046,11 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val box = FrameLayout(this).apply { setPadding(48, 24, 48, 0); addView(et) }
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Gemini 金鑰(和小慧聊天)")
+            .setTitle("Gemini 金鑰(電影院陪看)")
             .setMessage("到 aistudio.google.com/apikey 建立金鑰後貼上。金鑰只存在這支手機裡。")
             .setView(box)
             .setPositiveButton("儲存") { _, _ ->
                 prefs.edit().putString("geminiKey", et.text.toString().trim()).apply()
-                if (screen == SCREEN_MODEL) presentation?.reload()
                 if (subScreen && screen == SCREEN_HOME) showSettings()
             }
             .setNegativeButton("取消", null)
@@ -1089,11 +1067,10 @@ class MainActivity : Activity(), SensorEventListener {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 7)
     }
 
-    private fun chatJs(js: String) { handler.post { presentation?.run(js) } }
 
     /** 開始聽一句話(中文);聽到的字一邊傳給網頁(vrHeard),說完傳最後結果;沒聽到 → vrListenEnd */
     private fun startListening() {
-        if (screen != SCREEN_MODEL && !renderer.showCompanion) return
+        if (!renderer.showCompanion) return
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             askMicPermission()
             listenEnd("perm")
@@ -1171,19 +1148,15 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun said(id: String?) {
-        if (id == "comp") { handler.post { compSaid?.invoke(); compSaid = null }; return }
-        val safe = id?.filter { it.isDigit() } ?: return
-        chatJs("window.vrSaid&&vrSaid('$safe')")
+        if (id == "comp") handler.post { compSaid?.invoke(); compSaid = null }
     }
 
     /** 語音辨識的結果:聊天頁 → 網頁;電影院陪看 → 小慧 */
     private fun heardText(t: String, final: Boolean) {
-        if (screen == SCREEN_MODEL) chatJs("window.vrHeard&&vrHeard(${org.json.JSONObject.quote(t)},$final)")
-        else handler.post { companion.onHeard(t, final) }
+        handler.post { companion.onHeard(t, final) }
     }
     private fun listenEnd(reason: String) {
-        if (screen == SCREEN_MODEL) chatJs("window.vrListenEnd&&vrListenEnd('$reason')")
-        else handler.post { companion.onListenEnd() }
+        handler.post { companion.onListenEnd() }
     }
 
     // ---------------- 電影院陪看(小慧) ----------------
@@ -1203,6 +1176,20 @@ class MainActivity : Activity(), SensorEventListener {
         if (on != renderer.showCompanion || !on) companion.show(on)
     }
 
+    private fun chooseCompanionVoice() {
+        val vs = CinemaMate.VOICES
+        val d2 = AlertDialog.Builder(this)
+            .setTitle("小慧的聲音(選了會唸一句試聽)")
+            .setSingleChoiceItems(vs, vs.indexOf(companion.voice()).coerceAtLeast(0)) { d, k ->
+                companion.preview(vs[k])
+                d.dismiss()
+                showSettings()
+            }
+            .create()
+        d2.setOnDismissListener { hideSystemBars() }
+        d2.show()
+    }
+
     private fun showCompanionSettings() {
         val n = companion.photoCount()
         val items = arrayOf(
@@ -1210,7 +1197,6 @@ class MainActivity : Activity(), SensorEventListener {
             "從相簿選小慧的照片(可選多張,會輪流換姿勢)",
             "改回預設圖片" + if (n > 0) "(目前用自選的 $n 張)" else "(目前就是預設)",
             "清除小慧陪看時記得的事",
-            "小慧的聲音:" + companion.voice() + "(點一下選擇、試聽)",
         )
         val dlg = AlertDialog.Builder(this)
             .setTitle("電影院陪看(小慧)")
@@ -1224,18 +1210,6 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                     2 -> { companion.clearPhotos(); toast("已改回預設圖片") }
                     3 -> { companion.forget(); toast("已清除") }
-                    4 -> {
-                        val vs = CinemaMate.VOICES
-                        val d2 = AlertDialog.Builder(this)
-                            .setTitle("小慧的聲音(選了會唸一句試聽)")
-                            .setSingleChoiceItems(vs, vs.indexOf(companion.voice()).coerceAtLeast(0)) { d, k ->
-                                companion.preview(vs[k])
-                                d.dismiss()
-                            }
-                            .create()
-                        d2.setOnDismissListener { hideSystemBars() }
-                        d2.show()
-                    }
                 }
             }
             .create()
@@ -1476,11 +1450,6 @@ class MainActivity : Activity(), SensorEventListener {
         virtualDisplay = vd
         presentation = WebPresentation(this, vd.display, pageW, pageH).also {
             it.appKey = { prefs.getString("mapsKey", "") ?: "" }
-            it.geminiKey = { prefs.getString("geminiKey", "") ?: "" }
-            it.onListen = { handler.post { startListening() } }
-            it.onCancelListen = { handler.post { recognizer?.cancel() } }
-            it.onSpeak = { t, id -> handler.post { speak(t, id) } }
-            it.onPageLog = { msg -> handler.post { logEvent("內建網頁錯誤", msg) } }
             it.onAppCommand = { cmd ->
                 when (cmd) {
                     "key" -> askMapsKey()
@@ -1568,7 +1537,6 @@ class MainActivity : Activity(), SensorEventListener {
             val p = presentation
             if (p != null) {
                 if (screen == SCREEN_FLIGHT) sendFlightConfig()
-                sendModelConfig()   // 3D 立體:VR 開關、相機視角(網頁重新載入後也要再給)   // 飛行速度 / 高度(網頁重新載入後也要再給)
                 if (vrMode && !menuOpen && !calibrating) checkVideoEnd()          // 影片播完:跳出重播 / 回到網頁 / 離開 VR
                 if (!vrMode && screen == SCREEN_WEB) {
                     // 網頁捲到最上面才顯示網址列
@@ -1581,7 +1549,7 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
-                if (vrMode && !calibrating && !isStereoPage()) autoAdjust(p)
+                if (vrMode && !calibrating) autoAdjust(p)
                 if (renderer.vrMode && renderer.mode != VrRenderer.MODE_2D) {
                     // 找出影片在網頁中的位置,VR 畫面只取影片本身
                     // YouTube 環顧:取整個播放器(畫面由 YouTube 自己轉好)
@@ -1642,7 +1610,7 @@ class MainActivity : Activity(), SensorEventListener {
             handler.post { applySettings() }
         }
         endShown = false
-        presentation?.endGuard(on && screen != SCREEN_FLIGHT && !isStereoPage())
+        presentation?.endGuard(on && screen != SCREEN_FLIGHT)
         vrMode = on
         renderer.vrMode = on
         renderer.showCursor = false
@@ -1654,7 +1622,6 @@ class MainActivity : Activity(), SensorEventListener {
         updateTopBar()
         menu.buttons = when (screen) {
             SCREEN_FLIGHT -> VrMenu.FLIGHT_BUTTONS
-            SCREEN_MODEL -> VrMenu.MODEL_BUTTONS
             SCREEN_WEB -> VrMenu.WEB_VIDEO_BUTTONS
             else -> VrMenu.VIDEO_BUTTONS
         }
@@ -1700,13 +1667,6 @@ class MainActivity : Activity(), SensorEventListener {
      */
     private fun autoDetectMode() {
         val p = presentation ?: return
-        // 3D 立體:網頁畫好左右兩眼 → 左右3D,一律平面(不用曲面)
-        if (isStereoPage()) {
-            if (renderer.mode != VrRenderer.MODE_SBS) setMode(VrRenderer.MODE_SBS)
-            renderer.curve = 0f
-            sendModelConfig()
-            return
-        }
         // 空中遊覽:轉頭控制 3D 地圖看的方向(用環顧模式,整頁顯示)
         if (screen == SCREEN_FLIGHT) {
             if (renderer.mode != VrRenderer.MODE_YT) setMode(VrRenderer.MODE_YT)
@@ -2067,7 +2027,7 @@ class MainActivity : Activity(), SensorEventListener {
         lastAz = az
         if (calibrating) { calibTick(az, down); return@Runnable }
         // 面板打開時畫面不動,紅點才不會因為網頁忙著轉畫面而亂飄
-        if ((renderer.mode == VrRenderer.MODE_YT || isStereoPage()) && !menuOpen) youtubeLook(az, down)
+        if (renderer.mode == VrRenderer.MODE_YT && !menuOpen) youtubeLook(az, down)
 
         // ---- 影片播完的選單:不用低頭,紅點跟著頭在選單上移動 ----
         if (menuOpen && menu.endPage) {
@@ -2303,7 +2263,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (uv[0] in 0f..1f && uv[1] in 0f..1f) p.tap(uv[0] * pageW, uv[1] * pageH)
             return
         }
-        if (screen == SCREEN_FLIGHT || isStereoPage()) { p.run("window.vrKnock&&vrKnock()"); return }   // 空中遊覽 / 街景:轉身或前進
+        if (screen == SCREEN_FLIGHT) { p.run("window.vrKnock&&vrKnock()"); return }   // 空中遊覽 / 街景:轉身或前進
         // 電影院陪看:看向左邊的小慧拍兩下 = 跟她說話(她在說話時 = 打斷)
         if (renderer.showCompanion && (lastAz < -0.45f || companion.speaking || companion.listening)) { companion.talk(); return }
         if (screen == SCREEN_WEB || screen == SCREEN_VIDEO) p.togglePlay()   // 看影片時:播放 / 暫停
@@ -2329,7 +2289,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (now - lastYtAt < 33) return
         // 空中遊覽:頭轉的角度 × 轉頭比例 = 地圖看的方向
         // 3D 立體:頭轉多少畫面就轉多少(1 比 1,才不會暈);空中遊覽可調比例
-        val gain = if (isStereoPage()) 1f else flyGain
+        val gain = flyGain
         val right = Math.toDegrees(az.toDouble()).toFloat() * gain
         val up = (-Math.toDegrees(down.toDouble()).toFloat() * gain).coerceIn(-89f, 89f)
         // 歪頭(耳朵靠肩膀)
@@ -2827,12 +2787,6 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun pollStatus() {
         lastStatusPoll = SystemClock.uptimeMillis()
-        if (screen == SCREEN_MODEL) {
-            menu.hasVideo = false
-            menu.infoText = "和小慧聊天:她說完你就可以說話・拍兩下 = 開始說話 / 打斷她"
-            redrawPanel(force = true)
-            return
-        }
         if (screen == SCREEN_FLIGHT) {
             presentation?.run("(window.vrFlightState?vrFlightState():null)") { r ->
                 val o = try { if (r == null || r == "null") null else org.json.JSONObject(r) } catch (e: Exception) { null }

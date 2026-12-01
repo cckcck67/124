@@ -76,20 +76,11 @@
 - 2D 全螢幕影片:`VrRenderer.fitZoomFactor` 依影片內容比例算 `autoZoom`(乘在畫面大小上)
 - 左右3D(平面):每秒 `analyzeDepth` 把畫面縮成 320×90 讀回,`StereoDepth.farDisparity` 區塊比對取第 85 百分位當最遠景物,換算成 `autoIpd`(最多 ±0.05,每秒最多變 0.005)
 
-**和小慧聊天**(`assets/chat.html`,`SCREEN_MODEL`,首頁第 4 格;取代原本的「3D 立體」)
-- 小慧:30 多歲、叫使用者「哥」,常聊以前的回憶、家裡的生活點滴、一起出去玩的趣事(角色設定在 `systemPrompt()`)
-- 人物:TalkingHead 1.8.2(MIT,`assets/talkinghead/`)avatarOnly 模式 + `models/brunette.glb`(Ready Player Me,CC BY-NC 4.0 非商業);three.js r186 模組版在 `assets/lib3/`(不用 importmap:talkinghead 和 addons 裡的 `'three'` 已改成相對路徑,更新版本時要再改一次)。網頁錯誤經 `vrApp.log` 記進閃退紀錄(「內建網頁錯誤」)。App 回應 `.mjs/.js` 時強制 `text/javascript`(WebPresentation `shouldInterceptRequest`)
-- 坐姿:把 TalkingHead 的所有姿勢換成自訂的椅子坐姿(大腿 / 小腿 -1.57、前臂 ±1.35),人物整體往前移 0.45 公尺,椅子對齊臀部實際位置
-- 大腦:Gemini API(免費方案,金鑰 prefs `geminiKey`,網頁經 `window.vrApp.geminiKey()` 取得,只給 App 內建網址);模型清單:穩定版優先、預覽版在後(免費方案預覽版常 503),`callModels` 依序試,5xx 同一個重試一次、429 / 404 換下一個,成功的記在 `xh_textModel` / `xh_ttsModel`;回 JSON(reply / mood / gesture / remember);記憶存在網頁 localStorage(`xh_facts` 最多 40 條、`xh_history` 最近 20 句)
-- 速度:實測 gemini-3.5 系列回覆 40~60 秒、語音約 3 秒。對話請求依序試 `thinkVariants`(3 以後:minimal → low → budget 0 → 不帶;2.5:budget 0 → 不帶),400 就換下一種,接受的記在 `xh_think`;對話模型 lite 優先;每次最多 15 秒;畫面下方顯示每次嘗試(`trace`);語音最多 12 秒、只試前 2 個 tts 模型
-- 聲音:Gemini 語音合成(只送要說的話,不要加風格指示,會被唸出來;結尾底噪切掉 + 30ms 淡入淡出;tts 模型,女聲可選 Leda / Aoede / Kore…)→ TalkingHead `speakAudio`;中文沒有嘴型模組,依字輪流套嘴型。失敗時改用手機內建語音(`vrApp.say`)
-- 聽你說話:Android SpeechRecognizer(zh-TW、即時字幕、要求停頓 2.5 秒才結束;開始前靜音 0.8 秒蓋掉「嗶」聲 `muteBeep`),辨識出一段後網頁再等 `MORE_MS` 2.5 秒接著聽(`vrApp.cancelListen()` 結束),`vrApp.listen()` → `vrHeard(文字, 是否說完)` / `vrListenEnd(原因)`;需要麥克風權限(進入時詢問)
-- 流程:進 VR 約 5.5 秒後小慧先打招呼 → 說完自動聽你說(沒聽到兩次就停,拍兩下再說)→ 拍兩下:她在說話時打斷,否則開始聽
-- 心得(3D 立體試作):只有人物自己動、沒有互動,體驗平凡;健身教練:戴盒子做運動太重 → 都取消
+**和小慧聊天(已移除)**:3D 人物(TalkingHead)+ Gemini 對話的試作(程式在 git 紀錄 d29f9bf~bfcc549 的 `assets/chat.html`)。對話和語音都順,但人物只會小幅動、像放動畫,使用者覺得 3D 人物沒多大用處 → 改成電影院陪看。學到的:Gemini 免費方案用穩定版 lite 模型 + 關掉思考才會快(約 3 秒);語音合成不要加風格指示
 
 **電影院陪看(小慧)**(`CinemaMate.kt`,電影院模式 + 網頁瀏覽 / 我的影片 + VR)
 - 角色:小慧是女朋友(30 多歲、叫「哥」),和「和小慧聊天」的女兒設定不同,記憶分開存(prefs `gf_history` / `gf_facts`)
-- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 200 字幕在她頭上方、下 800 人物),`FS_CURVE` 依經緯度貼在左邊隔壁(`compRect` 經度 -80 度),`compNear` 讓兩眼有視差(約 0.75 公尺);圖片在 `assets/companion/0~2.png`(暫用 3D 人物畫的),自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周去掉單色背景)
+- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 200 字幕在她頭上方、下 800 人物),`FS_CURVE` 依經緯度貼在左邊隔壁(`compRect` 經度 -80 度),`compNear` 讓兩眼有視差(約 0.75 公尺);圖片在 `assets/companion/0~2.png`(暫用 3D 人物畫的半身照;全身照看起來很遠,要用半身),自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周去掉單色背景)
 - 操作:看向左邊(`lastAz < -0.45`)拍兩下 = `talk()`;她說話時拍兩下 = 停;語音辨識結果依畫面分給聊天頁或陪看(`heardText` / `listenEnd`)
 - Gemini 呼叫邏輯和 chat.html 相同(lite 優先、少思考寫法依序試),但用 Kotlin 寫(電影院是 App 自己畫的,不是網頁);語音 AudioTrack 播放;影片音量用 JS 設 `video.volume`(0.2 / 1.0)
 - 只告訴她影片標題和播放時間,不送畫面(使用者擔心免費額度)
