@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <title>和小慧聊天</title>
-<script type="importmap">{"imports":{"three":"./lib3/three.module.js","three/addons/":"./lib3/addons/"}}</script>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1a140f; color: #eefaff;
     font-family: sans-serif; touch-action: none; }
@@ -36,11 +35,28 @@
   </div>
   <div id="credit">人物:TalkingHead(MIT)・avatar 來自 Ready Player Me(CC BY-NC 4.0,非商業使用)</div>
 </div>
+<script>
+// 載入或執行出錯時直接顯示在畫面下方,並交給 App 記進閃退紀錄(方便查原因)
+(function () {
+  function report(msg) {
+    var el = document.getElementById('sub2d');
+    if (el) el.textContent = '⚠ ' + msg;
+    try { if (window.vrApp && window.vrApp.log) window.vrApp.log(String(msg).slice(0, 500)); } catch (e) {}
+  }
+  window.__chatReport = report;
+  window.addEventListener('error', function (e) {
+    report('網頁錯誤:' + (e.message || (e.target && e.target.src) || '?') + (e.filename ? ' @' + e.filename.split('/').pop() + ':' + e.lineno : ''));
+  }, true);
+  window.addEventListener('unhandledrejection', function (e) { report('網頁錯誤:' + ((e.reason && e.reason.message) || e.reason)); });
+  // 25 秒還沒準備好:多半是元件載入失敗
+  setTimeout(function () { if (!window.__chatReady) report('小慧載入太久了,可能是手機的網頁元件太舊或記憶體不足。請到 Play 商店更新「Android System WebView」後再試。'); }, 25000);
+})();
+</script>
 <script type="module">
 // 和小慧聊天:Gemini(免費方案)扮演小慧回答,並決定情緒、手勢;Gemini 語音合成說出來,
 // TalkingHead 做嘴型、表情、手勢;聽你說話用 App 的語音辨識(window.vrApp.listen)。
 // VR:網頁自己畫左右兩眼(App 用左右3D),頭的方向由 App 傳入(vrLook)。
-import * as THREE from 'three';
+import * as THREE from './lib3/three.module.js';
 import { TalkingHead } from './talkinghead/talkinghead.mjs';
 
 const EYE_SEP = 0.064, EYE_H = 1.15, DIST = 1.0, DEG = Math.PI / 180;   // 你坐在 z = 1.0,小慧的臉約在 z = -0.25(相距約 1.25 公尺)
@@ -178,7 +194,12 @@ function show(text, color) { sub2d.textContent = text; setLabel(subtitle, text, 
 const th = new TalkingHead(document.getElementById('avatar'), {
   avatarOnly: true, avatarOnlyCamera: camM, lipsyncModules: ['en'], cameraView: 'upper',
 });
-await th.showAvatar({ url: './models/brunette.glb', body: 'F', avatarMood: 'neutral', lipsyncLang: 'en' });
+// 人物載入中也能按按鈕(會請你稍等);載入完成才擺坐姿
+let avatarReady = false;
+const avatarLoaded = th.showAvatar({ url: './models/brunette.glb', body: 'F', avatarMood: 'neutral', lipsyncLang: 'en' })
+  .then(setupAvatar)
+  .catch(e => { window.__chatReport('人物載入失敗:' + (e && e.message || e)); throw e; });
+function setupAvatar() {
 // 坐在椅子上:從站姿改大腿、小腿、前臂;所有姿勢都換成這個,不會自己站起來
 const chairPose = JSON.parse(JSON.stringify(th.poseTemplates['straight']));
 Object.assign(chairPose.props, {
@@ -198,6 +219,16 @@ setTimeout(() => {
   th.armature.getObjectByName('Hips').getWorldPosition(v);
   chair.position.set(v.x, 0, v.z);
 }, 2500);
+avatarReady = true;
+window.__chatReady = true;
+show(key() ? '按「說話」開始,或戴上 VR 盒子(進入後小慧會先打招呼)' : '請先到 App 的「設定 → Gemini 金鑰」輸入金鑰。');
+}
+/** 人物還沒好:先告訴你稍等,好了再繼續 */
+async function waitAvatar() {
+  if (avatarReady) return true;
+  show('小慧還在準備,請稍等一下…');
+  try { await avatarLoaded; return true; } catch (e) { return false; }
+}
 
 // ---------------- App 呼叫 ----------------
 window.vrLook = (r, u, t) => { yaw = r; pitch = u; roll = t || 0; };
@@ -449,6 +480,7 @@ function listen() {
 let busy = false, started = false;
 async function turn(userText) {
   if (busy) return;
+  if (!await waitAvatar()) return;
   busy = true;
   show('哥:' + userText + '\n…', '#b8f0ff');
   th.lookAtCamera(3000);
@@ -467,6 +499,7 @@ async function start() {
   if (started) return;
   started = true;
   resumeAudio();
+  if (!await waitAvatar()) { started = false; return; }
   if (!key()) { show('請先到 App 的「設定 → Gemini 金鑰」輸入金鑰。'); started = false; return; }
   await turn(history.length ? '(哥又來找你聊天了,先打個招呼,可以提起上次聊到的事)' : '(哥第一次來找你聊天,先開心地打招呼)');
 }
@@ -481,7 +514,7 @@ const txt = document.getElementById('txt');
 function sendTxt() { resumeAudio(); const v = txt.value.trim(); if (!v) return; txt.value = ''; if (!started) started = true; turn(v); }
 document.getElementById('bSend').onclick = sendTxt;
 txt.addEventListener('keydown', e => { if (e.key === 'Enter') sendTxt(); });
-show(key() ? '按「說話」開始,或戴上 VR 盒子(進入後小慧會先打招呼)' : '請先到 App 的「設定 → Gemini 金鑰」輸入金鑰。');
+show('小慧準備中…');
 
 // 2D:手指拖動看四周
 let drag = null;

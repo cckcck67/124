@@ -88,6 +88,7 @@ class WebPresentation(
     var geminiKey: () -> String = { "" }
     var onListen: () -> Unit = {}
     var onSpeak: (String, String) -> Unit = { _, _ -> }
+    var onPageLog: (String) -> Unit = {}
 
     /** 給 App 內建頁面用的介面(window.vrApp);一般網站呼叫會被忽略 */
     private inner class AppBridge {
@@ -98,6 +99,8 @@ class WebPresentation(
         fun listen() { if (ours()) onListen() }
         @android.webkit.JavascriptInterface
         fun say(text: String, id: String) { if (ours()) onSpeak(text.take(400), id.take(20)) }
+        @android.webkit.JavascriptInterface
+        fun log(msg: String) { if (ours()) onPageLog(msg.take(500)) }
     }
     private val mapErrorsSeen = HashSet<String>()
 

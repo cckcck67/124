@@ -22,14 +22,14 @@
 * SOFTWARE.
 */
 
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import Stats from 'three/addons/libs/stats.module.js';
+import * as THREE from '../lib3/three.module.js';
+import { OrbitControls } from '../lib3/addons/controls/OrbitControls.js';
+import { GLTFLoader } from '../lib3/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from '../lib3/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from '../lib3/addons/libs/meshopt_decoder.module.js';
+import { FBXLoader } from '../lib3/addons/loaders/FBXLoader.js';
+import { RoomEnvironment } from '../lib3/addons/environments/RoomEnvironment.js';
+import Stats from '../lib3/addons/libs/stats.module.js';
 
 import { retarget } from './retargeter.mjs';
 import{ DynamicBones } from './dynamicbones.mjs';

@@ -22,7 +22,7 @@
 * SOFTWARE.
 */
 
-import * as THREE from 'three';
+import * as THREE from '../lib3/three.module.js';
 
 // Temporary variables
 let tmp,tmp2,tmp3;

@@ -1380,6 +1380,7 @@ class MainActivity : Activity(), SensorEventListener {
             it.geminiKey = { prefs.getString("geminiKey", "") ?: "" }
             it.onListen = { handler.post { startListening() } }
             it.onSpeak = { t, id -> handler.post { speak(t, id) } }
+            it.onPageLog = { msg -> handler.post { logEvent("內建網頁錯誤", msg) } }
             it.onAppCommand = { cmd ->
                 when (cmd) {
                     "key" -> askMapsKey()
