@@ -76,13 +76,15 @@
 - 2D 全螢幕影片:`VrRenderer.fitZoomFactor` 依影片內容比例算 `autoZoom`(乘在畫面大小上)
 - 左右3D(平面):每秒 `analyzeDepth` 把畫面縮成 320×90 讀回,`StereoDepth.farDisparity` 區塊比對取第 85 百分位當最遠景物,換算成 `autoIpd`(最多 ±0.05,每秒最多變 0.005)
 
-**3D 立體(試作)**(`assets/model.html`,`SCREEN_MODEL`)
-- three.js r147(非模組版,`assets/lib/`,CI 的語法檢查才看得到)、GLTFLoader 載入 `assets/models/woman_seated.glb`(CC BY,作者標示在頁面上與 `models/CREDITS.txt`)
-- VR:頁面自己畫左右兩半(每半用整頁比例的相機,App 的左右3D 會拉回原寬);App 強制左右3D、平面(curve 0)、不做自動深度;頭的方向用 `vrLook` 1 比 1 傳入;相機上下視角 = `VrRenderer.flatVfovDeg()`
-- 人物固定在原點,自己(`rig`)繞著人物換位置;所有換位置都用淡黑(0.3 秒黑、換、0.4 秒亮),不做連續移動(會暈)
-- 拍兩下 = `vrKnock`,依頭的方向:左 / 右超過 25 度 = 繞 45 度;抬頭超過 20 度 = 換人物;正前方 = 機器人換動作(`ACTS`)/ 坐著的人換遠近
-- 人物(`CHARS`):`models/michelle.glb`(森巴舞)、`models/soldier.glb`(站 / 走 / 跑,`circle` = 繞半徑 1 公尺的圈)都是 Mixamo;michelle 的外框量不準,`byBones` 用骨架量身高;`models/robot.glb`(RobotExpressive,CC0,14 個動作 + 生氣 / 驚訝 / 難過表情)、`models/woman_seated.glb`(靜態掃描);真人要會動需要有骨架的模型(例如用 Mixamo 加骨架)
-- 地面用粗線貼圖:左右3D 時每眼畫面先壓成一半寬,細線(GridHelper)會消失
+**和小慧聊天**(`assets/chat.html`,`SCREEN_MODEL`,首頁第 4 格;取代原本的「3D 立體」)
+- 小慧:30 多歲、叫使用者「哥」,常聊以前的回憶、家裡的生活點滴、一起出去玩的趣事(角色設定在 `systemPrompt()`)
+- 人物:TalkingHead 1.8.2(MIT,`assets/talkinghead/`)avatarOnly 模式 + `models/brunette.glb`(Ready Player Me,CC BY-NC 4.0 非商業);three.js r186 模組版在 `assets/lib3/`(importmap)。App 回應 `.mjs/.js` 時強制 `text/javascript`(WebPresentation `shouldInterceptRequest`)
+- 坐姿:把 TalkingHead 的所有姿勢換成自訂的椅子坐姿(大腿 / 小腿 -1.57、前臂 ±1.35),人物整體往前移 0.45 公尺,椅子對齊臀部實際位置
+- 大腦:Gemini API(免費方案,金鑰 prefs `geminiKey`,網頁經 `window.vrApp.geminiKey()` 取得,只給 App 內建網址);自動挑最新的 flash 模型;回 JSON(reply / mood / gesture / remember);記憶存在網頁 localStorage(`xh_facts` 最多 40 條、`xh_history` 最近 20 句)
+- 聲音:Gemini 語音合成(tts 模型,女聲可選 Leda / Aoede / Kore…)→ TalkingHead `speakAudio`;中文沒有嘴型模組,依字輪流套嘴型。失敗時改用手機內建語音(`vrApp.say`)
+- 聽你說話:Android SpeechRecognizer(zh-TW、即時字幕),`vrApp.listen()` → `vrHeard(文字, 是否說完)` / `vrListenEnd(原因)`;需要麥克風權限(進入時詢問)
+- 流程:進 VR 約 5.5 秒後小慧先打招呼 → 說完自動聽你說(沒聽到兩次就停,拍兩下再說)→ 拍兩下:她在說話時打斷,否則開始聽
+- 心得(3D 立體試作):只有人物自己動、沒有互動,體驗平凡;健身教練:戴盒子做運動太重 → 都取消
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 

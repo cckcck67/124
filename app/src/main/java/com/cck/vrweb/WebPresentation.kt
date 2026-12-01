@@ -84,6 +84,21 @@ class WebPresentation(
     /** 網頁的繪製程序結束了;參數 = 最後的網址、是否是網頁自己當掉(false = 被系統關掉,多半是記憶體不足) */
     var onRendererGone: (String?, Boolean) -> Unit = { _, _ -> }
     @Volatile private var lastUrl: String? = null
+    /** 和小慧聊天:Gemini 金鑰、開始聽你說話、手機內建語音(Gemini 語音不能用時) */
+    var geminiKey: () -> String = { "" }
+    var onListen: () -> Unit = {}
+    var onSpeak: (String, String) -> Unit = { _, _ -> }
+
+    /** 給 App 內建頁面用的介面(window.vrApp);一般網站呼叫會被忽略 */
+    private inner class AppBridge {
+        private fun ours() = lastUrl?.startsWith(APP_ORIGIN) == true
+        @android.webkit.JavascriptInterface
+        fun geminiKey(): String = if (ours()) this@WebPresentation.geminiKey() else ""
+        @android.webkit.JavascriptInterface
+        fun listen() { if (ours()) onListen() }
+        @android.webkit.JavascriptInterface
+        fun say(text: String, id: String) { if (ours()) onSpeak(text.take(400), id.take(20)) }
+    }
     private val mapErrorsSeen = HashSet<String>()
 
     // 內建頁面用 https://appassets.androidplatform.net/assets/… 提供(金鑰可限定只給這個網址用)
@@ -151,6 +166,7 @@ class WebPresentation(
         root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
 
         webView = WebView(context)
+        webView.addJavascriptInterface(AppBridge(), "vrApp")
         // 網頁畫在虛擬螢幕上,系統可能以為它「看不見」而優先關掉;要求一律當成重要程序
         webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         with(webView.settings) {
@@ -191,8 +207,13 @@ class WebPresentation(
                 return false
             }
 
-            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
-                assetLoader.shouldInterceptRequest(request.url)
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+                val r = assetLoader.shouldInterceptRequest(request.url) ?: return null
+                // 模組程式(.mjs / .js)一定要標成 JavaScript,否則瀏覽器不會執行
+                val path = request.url.path ?: ""
+                if (path.endsWith(".mjs") || path.endsWith(".js")) r.mimeType = "text/javascript"
+                return r
+            }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 lastUrl = url

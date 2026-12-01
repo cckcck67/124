@@ -23,8 +23,9 @@ for f in sorted(glob.glob('app/src/main/assets/*.html') + glob.glob('chat/src/ma
     c = Check()
     c.feed(text)
     errs = c.errors + ([f'沒有關閉的標籤 {c.stack}'] if c.stack else [])
-    for i, js in enumerate(re.findall(r'<script>(.*?)</script>', text, re.S)):
-        with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as t:
+    # 一般 <script> 和 <script type="module">(模組用 .mjs 檢查)
+    for i, (mod, js) in enumerate(re.findall(r'<script( type="module")?>(.*?)</script>', text, re.S)):
+        with tempfile.NamedTemporaryFile('w', suffix='.mjs' if mod else '.js', delete=False, encoding='utf-8') as t:
             t.write(js)
         r = subprocess.run(['node', '--check', t.name], capture_output=True, text=True)
         os.unlink(t.name)

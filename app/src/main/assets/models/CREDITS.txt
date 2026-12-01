@@ -1,16 +1,9 @@
-woman_seated.glb
-  "Woman Seated V13" by Fadly.W (ART & MODELING)
-  https://sketchfab.com/3d-models/woman-seated-v13-a823efd9a63241c29a9eccd65c79a183
-  License: CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/) — attribution shown in the app (model.html)
+brunette.glb
+  Example avatar from TalkingHead (https://github.com/met4citizen/TalkingHead), created at Ready Player Me.
+  License: CC BY-NC 4.0 (non-commercial use only). Replace with a commercially licensed avatar before any commercial release.
 
-lib/three.min.js, lib/GLTFLoader.js
-  three.js r147, MIT License (see lib/three-LICENSE.txt)
+talkinghead/ (talkinghead.mjs, dynamicbones.mjs, retargeter.mjs, lipsync-en.mjs, playback-worklet.js)
+  TalkingHead 1.8.2 by Mika Suominen, MIT License (talkinghead/LICENSE.txt)
 
-robot.glb
-  "RobotExpressive" by Tomás Laulhé (Quaternius), facial morph targets added by Don McCurdy
-  From the three.js examples (examples/models/gltf/RobotExpressive), License: CC0 1.0
-
-michelle.glb, soldier.glb
-  Characters and animations from Adobe Mixamo (https://www.mixamo.com), taken from the three.js examples
-  (examples/models/gltf/Michelle.glb, Soldier.glb). Mixamo assets are royalty-free for use in projects.
-
+lib3/ (three.module.js, three.core.js, addons/)
+  three.js r186, MIT License (lib3/three-LICENSE.txt)

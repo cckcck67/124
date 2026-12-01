@@ -67,14 +67,14 @@ class MainActivity : Activity(), SensorEventListener {
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
-        const val MODEL_URL = WebPresentation.APP_ORIGIN + "/assets/model.html"
+        const val CHAT_URL = WebPresentation.APP_ORIGIN + "/assets/chat.html"
 
         // 目前的功能畫面
         const val SCREEN_HOME = 0
         const val SCREEN_WEB = 1
         const val SCREEN_FLIGHT = 2
         const val SCREEN_VIDEO = 3
-        const val SCREEN_MODEL = 4   // 3D 立體(試作)
+        const val SCREEN_MODEL = 4   // 和小慧聊天(原本的 3D 立體)
 
         const val REQ_PICK_VIDEO = 11
         const val REQ_YOUTUBE = 12
@@ -373,7 +373,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile("網頁瀏覽", "YouTube・各種網站", "globe", "01 // WEB", true) { goWeb() },
             tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "02 // FLIGHT", true) { goFlight() },
             tile("我的影片", "手機裡的 3D / 360 影片", "video", "03 // VIDEO", true) { showMyVideos() },
-            tile("3D 立體", "會動的立體人物・試作", "cube", "04 // 3D", true) { goModel() },
+            tile("和小慧聊天", "用說的・會表情和手勢", "chat", "04 // TALK", true) { goModel() },
         )
         for (r in 0 until 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -455,6 +455,8 @@ class MainActivity : Activity(), SensorEventListener {
                 prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
                 showSettings()
             })
+            addRow(settingRow("Gemini 金鑰(和小慧聊天):" +
+                    if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
             addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
@@ -672,7 +674,8 @@ class MainActivity : Activity(), SensorEventListener {
                 presentation?.pauseAll()
                 saveWebUrl()
             }
-            SCREEN_FLIGHT, SCREEN_VIDEO, SCREEN_MODEL -> loadInWeb("about:blank")
+            SCREEN_FLIGHT, SCREEN_VIDEO -> loadInWeb("about:blank")
+            SCREEN_MODEL -> { stopChatAudio(); loadInWeb("about:blank") }
         }
         screen = SCREEN_HOME
         subScreen = false
@@ -717,10 +720,11 @@ class MainActivity : Activity(), SensorEventListener {
         screen = SCREEN_MODEL
         subScreen = false
         showOverlay(null)
-        titleLabel.text = "3D 立體(試作)"
+        titleLabel.text = "和小慧聊天"
+        askMicPermission()
         menu.buttons = VrMenu.MODEL_BUTTONS
         applySettings()
-        loadInWeb(MODEL_URL)
+        loadInWeb(CHAT_URL)
         updateTopBar()
     }
 
@@ -1038,6 +1042,115 @@ class MainActivity : Activity(), SensorEventListener {
     // ---------------- Google 金鑰(空中遊覽) ----------------
 
     /** 輸入 Google 地圖的 API 金鑰;只存在手機裡,不會放到 GitHub */
+    /** Gemini 金鑰(和小慧聊天);只存在手機裡 */
+    private fun askGeminiKey() {
+        hideKeyboard()
+        val et = EditText(this).apply {
+            setSingleLine()
+            hint = "貼上 Gemini API 金鑰"
+            setText(prefs.getString("geminiKey", ""))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        val box = FrameLayout(this).apply { setPadding(48, 24, 48, 0); addView(et) }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Gemini 金鑰(和小慧聊天)")
+            .setMessage("到 aistudio.google.com/apikey 建立金鑰後貼上。金鑰只存在這支手機裡。")
+            .setView(box)
+            .setPositiveButton("儲存") { _, _ ->
+                prefs.edit().putString("geminiKey", et.text.toString().trim()).apply()
+                if (screen == SCREEN_MODEL) presentation?.reload()
+                if (subScreen && screen == SCREEN_HOME) showSettings()
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnDismissListener { hideSystemBars() }
+        dlg.show()
+    }
+
+    // ---------------- 和小慧聊天:聽你說話(語音辨識)、手機內建語音 ----------------
+    private var recognizer: android.speech.SpeechRecognizer? = null
+
+    private fun askMicPermission() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 7)
+    }
+
+    private fun chatJs(js: String) { handler.post { presentation?.run(js) } }
+
+    /** 開始聽一句話(中文);聽到的字一邊傳給網頁(vrHeard),說完傳最後結果;沒聽到 → vrListenEnd */
+    private fun startListening() {
+        if (screen != SCREEN_MODEL) return
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            askMicPermission()
+            chatJs("window.vrListenEnd&&vrListenEnd('perm')")
+            return
+        }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("這支手機沒有語音辨識功能")
+            chatJs("window.vrListenEnd&&vrListenEnd('none')")
+            return
+        }
+        val r = recognizer ?: android.speech.SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        fun first(b: Bundle?) = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+        r.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(b: Bundle?) {
+                val t = first(b)
+                if (t.isNotEmpty()) chatJs("window.vrHeard&&vrHeard(${org.json.JSONObject.quote(t)},false)")
+            }
+            override fun onResults(b: Bundle?) {
+                chatJs("window.vrHeard&&vrHeard(${org.json.JSONObject.quote(first(b))},true)")
+            }
+            override fun onError(error: Int) { chatJs("window.vrListenEnd&&vrListenEnd('e$error')") }
+        })
+        val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        try { r.startListening(i) } catch (e: Exception) { chatJs("window.vrListenEnd&&vrListenEnd('x')") }
+    }
+
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ttsReady = false
+
+    /** 手機內建中文語音(Gemini 語音不能用時);唸完告訴網頁(window.vrSaid) */
+    private fun speak(text: String, id: String) {
+        val t = tts
+        if (t == null) {
+            tts = android.speech.tts.TextToSpeech(this) { status ->
+                ttsReady = status == android.speech.tts.TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    tts?.language = java.util.Locale.TAIWAN
+                    tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) { said(utteranceId) }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) { said(utteranceId) }
+                    })
+                    speak(text, id)
+                } else logEvent("語音朗讀無法使用", "TextToSpeech 初始化失敗:$status")
+            }
+            return
+        }
+        if (!ttsReady) return
+        t.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, id)
+    }
+
+    private fun said(id: String?) {
+        val safe = id?.filter { it.isDigit() } ?: return
+        chatJs("window.vrSaid&&vrSaid('$safe')")
+    }
+
+    private fun stopChatAudio() {
+        tts?.stop()
+        recognizer?.cancel()
+    }
+
     private fun askMapsKey() {
         hideKeyboard()
         val et = EditText(this).apply {
@@ -1264,6 +1377,9 @@ class MainActivity : Activity(), SensorEventListener {
         virtualDisplay = vd
         presentation = WebPresentation(this, vd.display, pageW, pageH).also {
             it.appKey = { prefs.getString("mapsKey", "") ?: "" }
+            it.geminiKey = { prefs.getString("geminiKey", "") ?: "" }
+            it.onListen = { handler.post { startListening() } }
+            it.onSpeak = { t, id -> handler.post { speak(t, id) } }
             it.onAppCommand = { cmd ->
                 when (cmd) {
                     "key" -> askMapsKey()
@@ -2609,7 +2725,7 @@ class MainActivity : Activity(), SensorEventListener {
         lastStatusPoll = SystemClock.uptimeMillis()
         if (screen == SCREEN_MODEL) {
             menu.hasVideo = false
-            menu.infoText = "3D 立體:看左右拍兩下 = 繞過去・正前方 = 動作・抬頭 = 換人物"
+            menu.infoText = "和小慧聊天:她說完你就可以說話・拍兩下 = 開始說話 / 打斷她"
             redrawPanel(force = true)
             return
         }
@@ -2687,6 +2803,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
+        stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()
         sensorManager.unregisterListener(this)
         sensorThread?.quitSafely()
@@ -2698,6 +2815,8 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onDestroy() {
+        tts?.shutdown()
+        recognizer?.destroy()
         presentation?.release()
         presentation?.dismiss()
         virtualDisplay?.release()

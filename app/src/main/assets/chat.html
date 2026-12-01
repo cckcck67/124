@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>和小慧聊天</title>
+<script type="importmap">{"imports":{"three":"./lib3/three.module.js","three/addons/":"./lib3/addons/"}}</script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a140f; color: #eefaff;
+    font-family: sans-serif; touch-action: none; }
+  canvas { display: block; }
+  #avatar { position: fixed; width: 1px; height: 1px; left: -10px; top: -10px; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px 10px; background: rgba(5, 13, 26, 0.85); font-size: 15px; }
+  #sub2d { min-height: 2.6em; color: #ffe7b8; font-size: 18px; text-align: center; }
+  #row { display: flex; gap: 8px; margin-top: 6px; }
+  #row input { flex: 1; font-size: 16px; padding: 8px; background: #0a1c33; color: #eefaff; border: 1px solid #2fa8ff; border-radius: 6px; }
+  #row button, #tools button { font-size: 16px; padding: 8px 12px; color: #eefaff; background: #0a2a4f; border: 1px solid #2fa8ff; border-radius: 6px; }
+  #tools { display: flex; gap: 8px; justify-content: center; margin-top: 6px; flex-wrap: wrap; font-size: 13px; color: #6fb2e6; }
+  #tools select { font-size: 14px; background: #0a1c33; color: #eefaff; border: 1px solid #2fa8ff; }
+  #credit { font-size: 11px; color: #6fb2e6; text-align: center; margin-top: 4px; }
+  .vr #bar { display: none; }
+</style>
+</head>
+<body>
+<div id="avatar"></div>
+<div id="bar">
+  <div id="sub2d">載入中…</div>
+  <div id="row">
+    <button id="bTalk">🎤 說話</button>
+    <input id="txt" placeholder="也可以打字跟小慧聊天" enterkeyhint="send">
+    <button id="bSend">送出</button>
+  </div>
+  <div id="tools">
+    <span>聲音</span><select id="voice"></select>
+    <button id="bForget">清除記憶</button>
+  </div>
+  <div id="credit">人物:TalkingHead(MIT)・avatar 來自 Ready Player Me(CC BY-NC 4.0,非商業使用)</div>
+</div>
+<script type="module">
+// 和小慧聊天:Gemini(免費方案)扮演小慧回答,並決定情緒、手勢;Gemini 語音合成說出來,
+// TalkingHead 做嘴型、表情、手勢;聽你說話用 App 的語音辨識(window.vrApp.listen)。
+// VR:網頁自己畫左右兩眼(App 用左右3D),頭的方向由 App 傳入(vrLook)。
+import * as THREE from 'three';
+import { TalkingHead } from './talkinghead/talkinghead.mjs';
+
+const EYE_SEP = 0.064, EYE_H = 1.15, DIST = 1.0, DEG = Math.PI / 180;   // 你坐在 z = 1.0,小慧的臉約在 z = -0.25(相距約 1.25 公尺)
+const VOICES = ['Leda', 'Aoede', 'Kore', 'Zephyr', 'Despina', 'Callirrhoe'];   // Gemini 語音(女聲)
+const MOODS = ['neutral', 'happy', 'sad', 'angry', 'love', 'fear'];
+const GESTURES = ['none', 'handup', 'index', 'ok', 'thumbup', 'thumbdown', 'side', 'shrug', 'namaste'];
+const API = 'https://generativelanguage.googleapis.com/v1beta/';
+
+let vr = false, vfov = 60, yaw = 0, pitch = 0, roll = 0;
+const sub2d = document.getElementById('sub2d');
+
+// ---------------- 場景:客廳 ----------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a2119);
+scene.add(new THREE.HemisphereLight(0xfff1dc, 0x3a2c20, 1.6));
+const lamp = new THREE.DirectionalLight(0xffe2b8, 1.8);
+lamp.position.set(1.5, 3, 2.5);
+scene.add(lamp);
+
+function canvasTex(w, h, draw, repeat) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  return t;
+}
+// 木地板(粗線,VR 時每眼畫面壓成一半寬也看得到)
+const floorTex = canvasTex(256, 256, g => {
+  g.fillStyle = '#8a6440'; g.fillRect(0, 0, 256, 256);
+  g.fillStyle = '#7a5636'; g.fillRect(0, 128, 256, 128);
+  g.strokeStyle = '#5e4128'; g.lineWidth = 8; g.strokeRect(0, 0, 256, 128); g.strokeRect(-128, 128, 256, 128); g.strokeRect(128, 128, 256, 128);
+}, [12, 12]);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.8 }));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+// 牆:後面和兩側
+const wallMat = new THREE.MeshStandardMaterial({ color: 0xe8dcc6, roughness: 1 });
+const back = new THREE.Mesh(new THREE.PlaneGeometry(12, 4), wallMat);
+back.position.set(0, 2, -2.2);
+scene.add(back);
+[-1, 1].forEach(s => {
+  const w = new THREE.Mesh(new THREE.PlaneGeometry(8, 4), wallMat);
+  w.position.set(3 * s, 2, 1); w.rotation.y = -s * Math.PI / 2;
+  scene.add(w);
+});
+// 窗戶(後牆上的亮框)、一盆植物、小茶几,增加遠近感
+const win = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.0), new THREE.MeshBasicMaterial({ color: 0xbfe3ff }));
+win.position.set(-1.3, 1.7, -2.19);
+scene.add(win);
+const frame = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.1, 0.04), new THREE.MeshStandardMaterial({ color: 0x6b4a2e }));
+frame.position.set(-1.3, 1.7, -2.22);
+scene.add(frame);
+const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.3, 24), new THREE.MeshStandardMaterial({ color: 0xb5651d }));
+pot.position.set(1.2, 0.15, -1.6);
+const leaves = new THREE.Mesh(new THREE.SphereGeometry(0.35, 20, 14), new THREE.MeshStandardMaterial({ color: 0x3f7f3a, roughness: 0.9 }));
+leaves.position.set(1.2, 0.6, -1.6); leaves.scale.y = 1.3;
+scene.add(pot, leaves);
+const table = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.04, 32), new THREE.MeshStandardMaterial({ color: 0x7a4f2c }));
+table.position.set(0.6, 0.5, 0.35);
+const tleg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 12), table.material);
+tleg.position.set(0.6, 0.25, 0.35);
+const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.035, 0.09, 16), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+cup.position.set(0.6, 0.565, 0.35);
+scene.add(table, tleg, cup);
+// 小慧坐的椅子(放在她臀部的實際位置,人物載入後才對齊)
+const wood = new THREE.MeshStandardMaterial({ color: 0x6b4a2e, roughness: 0.7 });
+const chair = new THREE.Group();
+const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.48), wood);
+seat.position.set(0, 0.44, 0.02);
+const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.55, 0.05), wood);
+chairBack.position.set(0, 0.74, -0.22);
+chair.add(seat, chairBack);
+[[-0.21, -0.2], [0.21, -0.2], [-0.21, 0.22], [0.21, 0.22]].forEach(p => {
+  const l = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.44, 0.04), wood);
+  l.position.set(p[0], 0.22, p[1]);
+  chair.add(l);
+});
+scene.add(chair);
+
+// ---------------- 自己:頭上兩台相機 ----------------
+const head = new THREE.Object3D();
+head.position.set(0, EYE_H, DIST);
+scene.add(head);
+const camL = new THREE.PerspectiveCamera(vfov, 1, 0.05, 50);
+const camR = new THREE.PerspectiveCamera(vfov, 1, 0.05, 50);
+const camM = new THREE.PerspectiveCamera(55, 1, 0.05, 50);
+camL.position.x = -EYE_SEP / 2; camR.position.x = EYE_SEP / 2;
+camL.layers.enable(1); camR.layers.enable(1);
+head.add(camL, camR, camM);
+
+// 字幕(VR):跟著頭,在視線下方
+function makeLabel(w, h) {
+  const cv = document.createElement('canvas');
+  cv.width = 1024; cv.height = Math.round(1024 * h / w);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  sp.scale.set(w, h, 1); sp.renderOrder = 999; sp.visible = false;
+  sp.userData = { cv, tex };
+  return sp;
+}
+function wrapLines(g, text, maxW) {
+  const lines = []; let cur = '';
+  for (const ch of text) {
+    if (g.measureText(cur + ch).width > maxW) { lines.push(cur); cur = ch; } else cur += ch;
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(-3);
+}
+function setLabel(sp, text, color) {
+  const { cv, tex } = sp.userData, g = cv.getContext('2d');
+  g.clearRect(0, 0, cv.width, cv.height);
+  if (!text) { sp.visible = false; return; }
+  g.font = 'bold 56px sans-serif';
+  const lines = wrapLines(g, text, cv.width * 0.92);
+  g.fillStyle = 'rgba(10,8,6,0.78)';
+  g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = color || '#ffe7b8'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  lines.forEach((s, i) => g.fillText(s, cv.width / 2, cv.height / 2 + (i - (lines.length - 1) / 2) * 66));
+  tex.needsUpdate = true; sp.visible = true;
+}
+const subtitle = makeLabel(1.4, 0.3);
+subtitle.position.set(0, -0.62, -1.6);
+subtitle.layers.set(1);
+head.add(subtitle);
+function show(text, color) { sub2d.textContent = text; setLabel(subtitle, text, color); }
+
+// ---------------- 小慧(TalkingHead) ----------------
+const th = new TalkingHead(document.getElementById('avatar'), {
+  avatarOnly: true, avatarOnlyCamera: camM, lipsyncModules: ['en'], cameraView: 'upper',
+});
+await th.showAvatar({ url: './models/brunette.glb', body: 'F', avatarMood: 'neutral', lipsyncLang: 'en' });
+// 坐在椅子上:從站姿改大腿、小腿、前臂;所有姿勢都換成這個,不會自己站起來
+const chairPose = JSON.parse(JSON.stringify(th.poseTemplates['straight']));
+Object.assign(chairPose.props, {
+  'Hips.position': { x: 0, y: 0.52, z: 0 }, 'Hips.rotation': { x: 0, y: 0, z: 0 },
+  'LeftUpLeg.rotation': { x: -1.57, y: 0, z: 3.126 }, 'RightUpLeg.rotation': { x: -1.57, y: 0, z: -3.126 },
+  'LeftLeg.rotation': { x: -1.57, y: 0, z: 0 }, 'RightLeg.rotation': { x: -1.57, y: 0, z: 0 },
+  'LeftForeArm.rotation': { x: 0, y: 0, z: 1.35 }, 'RightForeArm.rotation': { x: 0, y: 0, z: -1.35 },
+});
+chairPose.standing = false; chairPose.sitting = true;
+Object.keys(th.poseTemplates).forEach(k => { th.poseTemplates[k] = chairPose; });
+th.setPoseFromTemplate(chairPose, 100);
+scene.add(th.armature);
+// TalkingHead 會依腳的位置對齊臀部(坐著時臀部在腳後面約 0.45 公尺):整個往前移,讓臀部大約在 z = -0.2
+th.armature.position.set(0, 0, 0.45);
+setTimeout(() => {
+  const v = new THREE.Vector3();
+  th.armature.getObjectByName('Hips').getWorldPosition(v);
+  chair.position.set(v.x, 0, v.z);
+}, 2500);
+
+// ---------------- App 呼叫 ----------------
+window.vrLook = (r, u, t) => { yaw = r; pitch = u; roll = t || 0; };
+window.vrModelConfig = (isVr, fov) => {
+  const was = vr;
+  vr = !!isVr;
+  if (fov > 10 && fov < 170) vfov = fov;
+  document.body.className = vr ? 'vr' : '';
+  if (vr && !was) { resumeAudio(); if (!started) setTimeout(start, 5500); }
+};
+// 拍盒子兩下:正在說話 → 停下來;否則開始聽你說
+window.vrKnock = () => {
+  resumeAudio();
+  if (!started) { start(); return; }
+  if (speaking) { th.stopSpeaking(); return; }
+  listen();
+};
+
+// ---------------- 記憶 ----------------
+function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } }
+function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+let facts = load('xh_facts', []);        // 記住的事(關於哥)
+let history = load('xh_history', []);    // 最近的對話
+document.getElementById('bForget').onclick = () => {
+  if (!confirm('要清除小慧記得的所有事情嗎?')) return;
+  facts = []; history = []; save('xh_facts', facts); save('xh_history', history);
+  show('記憶已清除。');
+};
+
+// ---------------- Gemini ----------------
+function key() { try { return (window.vrApp && window.vrApp.geminiKey()) || ''; } catch (e) { return ''; } }
+let textModel = load('xh_textModel', ''), ttsModel = load('xh_ttsModel', '');
+/** 從金鑰可用的模型裡挑:對話用最新的 flash(不用 lite / 預覽版優先),語音用 tts */
+async function pickModels() {
+  if (textModel && ttsModel) return;
+  const res = await fetch(API + 'models?pageSize=200&key=' + encodeURIComponent(key()));
+  if (!res.ok) throw new Error('金鑰無法使用(' + res.status + ')');
+  const list = ((await res.json()).models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'));
+  const ver = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [0, 0])[1]);
+  const score = n => ver(n) * 10 - (/preview|exp/.test(n) ? 1 : 0) - (/lite/.test(n) ? 3 : 0);
+  const pick = arr => arr.sort((a, b) => score(b.name) - score(a.name))[0];
+  const text = pick(list.filter(m => /gemini-.*flash/.test(m.name) && !/tts|image|audio|live|embed|thinking/.test(m.name)));
+  const tts = pick(list.filter(m => /tts/.test(m.name)));
+  textModel = text ? text.name : 'models/gemini-2.5-flash';
+  ttsModel = tts ? tts.name : '';
+  save('xh_textModel', textModel); save('xh_ttsModel', ttsModel);
+}
+
+function systemPrompt() {
+  return `你是「小慧」,30 多歲的台灣女生,是使用者很親的家人(像女兒一樣),你都叫他「哥」。他大約 60 歲。
+你們現在在家裡客廳面對面坐著聊天(他戴著 VR 眼鏡看到你)。
+
+說話方式:
+- 台灣日常口語,溫暖、自然、有點撒嬌也很會關心人,常用語氣詞(啦、喔、欸、齁、嘛、耶、啊)。
+- 一次只說 1 到 3 句,總共不超過 60 個字,像真的聊天一樣你來我往,常常問他問題讓他多說。
+- 不要條列、不要表情符號、不要括號旁白,不要說自己是 AI 或模型。
+- 喜歡聊:以前的回憶、家裡的生活點滴、一起出去玩的趣事。
+- 記得他說過的事,自然地提起來。不知道的往事不要自己編細節,可以問「那時候是怎樣啊?」
+- 他說身體不舒服時溫柔關心、提醒看醫生,不要給診斷。
+
+你記得關於哥的事:
+${facts.length ? facts.map(f => '- ' + f).join('\n') : '(還沒有)'}
+
+用 JSON 回答:reply = 你要說的話;mood = 你說這句話的情緒;gesture = 搭配的手勢(大部分時候用 none);
+remember = 這次哥說的、值得長期記住的新事情(一句話,沒有就空字串)。`;
+}
+
+async function askGemini(userText) {
+  await pickModels();
+  const contents = history.map(h => ({ role: h.role, parts: [{ text: h.text }] }));
+  contents.push({ role: 'user', parts: [{ text: userText }] });
+  const body = {
+    systemInstruction: { parts: [{ text: systemPrompt() }] },
+    contents,
+    generationConfig: {
+      temperature: 0.9,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          reply: { type: 'STRING' },
+          mood: { type: 'STRING', enum: MOODS },
+          gesture: { type: 'STRING', enum: GESTURES },
+          remember: { type: 'STRING' },
+        },
+        required: ['reply', 'mood', 'gesture'],
+      },
+    },
+  };
+  const res = await fetch(API + textModel + ':generateContent?key=' + encodeURIComponent(key()), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    if (res.status === 404) { textModel = ''; save('xh_textModel', ''); }
+    throw new Error(res.status === 429 ? '今天的免費額度用完了,明天再聊' : '小慧連不上(' + res.status + ')');
+  }
+  const data = await res.json();
+  const t = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+  const o = JSON.parse(t);
+  // 記下對話(只留最近 20 句)
+  history.push({ role: 'user', text: userText }, { role: 'model', text: JSON.stringify({ reply: o.reply, mood: o.mood, gesture: o.gesture }) });
+  history = history.slice(-20);
+  save('xh_history', history);
+  if (o.remember && o.remember.trim()) {
+    facts.push(o.remember.trim());
+    facts = facts.slice(-40);
+    save('xh_facts', facts);
+  }
+  return o;
+}
+
+/** Gemini 語音:回傳 24kHz 16 位元 PCM;失敗回傳 null(改用手機內建語音) */
+async function synth(text) {
+  if (!ttsModel) return null;
+  const voice = document.getElementById('voice').value || VOICES[0];
+  const body = {
+    contents: [{ parts: [{ text: '用台灣口音、30 多歲女生溫柔自然的聊天語氣,像跟家人說話一樣說:' + text }] }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+    },
+  };
+  try {
+    const res = await fetch(API + ttsModel + ':generateContent?key=' + encodeURIComponent(key()), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (!res.ok) return null;
+    const part = (await res.json())?.candidates?.[0]?.content?.parts?.find(p => p.inlineData);
+    if (!part) return null;
+    const rate = parseInt((part.inlineData.mimeType.match(/rate=(\d+)/) || [0, 24000])[1]);
+    const bin = atob(part.inlineData.data);
+    const n = bin.length >> 1, f = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+      if (v >= 32768) v -= 65536;
+      f[i] = v / 32768;
+    }
+    const buf = th.audioCtx.createBuffer(1, n, rate);
+    buf.copyToChannel(f, 0);
+    return buf;
+  } catch (e) { return null; }
+}
+
+// 中文嘴型:每個字依字碼輪流用幾種嘴型(張開 / 圓 / 扁 / 閉),標點停一下
+const VIS = ['aa', 'E', 'I', 'O', 'U', 'aa', 'DD', 'nn', 'SS', 'PP'];
+function visemesFor(text, durMs) {
+  const chars = [...text];
+  const weight = c => /[,。!?、,.!?…~～]/.test(c) ? 1.6 : /\s/.test(c) ? 0.5 : 1;
+  const total = chars.reduce((s, c) => s + weight(c), 0) || 1;
+  const unit = durMs / total;
+  const r = { visemes: [], vtimes: [], vdurations: [], words: [], wtimes: [], wdurations: [] };
+  let t = 0;
+  for (const c of chars) {
+    const d = weight(c) * unit;
+    if (weight(c) === 1) {
+      r.visemes.push(VIS[c.codePointAt(0) % VIS.length]);
+      r.vtimes.push(t); r.vdurations.push(d * 0.9);
+    }
+    t += d;
+  }
+  r.words.push(text); r.wtimes.push(0); r.wdurations.push(durMs);
+  return r;
+}
+
+let speaking = false;
+async function say(o) {
+  speaking = true;
+  th.setMood(MOODS.includes(o.mood) ? o.mood : 'neutral');
+  show(o.reply);
+  const buf = await synth(o.reply);
+  if (o.gesture && o.gesture !== 'none') th.playGesture(o.gesture, 2.5);
+  if (buf) {
+    const r = visemesFor(o.reply, buf.duration * 1000);
+    r.audio = buf;
+    th.speakAudio(r, { lipsyncLang: 'en' });
+    const until = Date.now() + buf.duration * 1000 + 8000;
+    await new Promise(res => setTimeout(res, 300));
+    while ((th.isSpeaking) && Date.now() < until) await sleep(150);
+  } else {
+    // 手機內建語音:App 唸,嘴巴依估計的時間動
+    const ms = 900 + [...o.reply].length * 230;
+    const r = visemesFor(o.reply, ms);
+    r.audio = th.audioCtx.createBuffer(1, Math.max(1, Math.round(ms / 1000 * 24000)), 24000);
+    th.speakAudio(r, { lipsyncLang: 'en' });
+    await sayNative(o.reply, ms + 3000);
+  }
+  speaking = false;
+}
+let sayId = 0;
+const sayWait = {};
+window.vrSaid = id => { const f = sayWait[id]; if (f) { delete sayWait[id]; f(); } };
+function sayNative(text, maxMs) {
+  return new Promise(res => {
+    const id = String(++sayId);
+    sayWait[id] = res;
+    setTimeout(res, maxMs);
+    try { window.vrApp && window.vrApp.say(text, id); } catch (e) { res(); }
+  });
+}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function resumeAudio() { try { if (th.audioCtx.state !== 'running') th.audioCtx.resume(); } catch (e) {} }
+
+// ---------------- 聽你說話(App 的語音辨識) ----------------
+let listening = false, quiet = 0, listenResolve = null;
+window.vrHeard = (text, final) => {
+  if (!final) { show('🎤 ' + text, '#b8f0ff'); return; }
+  listening = false;
+  const f = listenResolve; listenResolve = null;
+  if (f) f(text);
+};
+window.vrListenEnd = (reason) => {   // 沒聽到 / 錯誤
+  listening = false;
+  const f = listenResolve; listenResolve = null;
+  if (f) f('');
+};
+function listen() {
+  if (listening || speaking || busy) return;
+  if (!window.vrApp) { show('(這裡不能用語音,請用下面打字)'); return; }
+  listening = true;
+  show('🎤 我在聽喔,哥你說…', '#b8f0ff');
+  new Promise(res => { listenResolve = res; window.vrApp.listen(); }).then(text => {
+    if (text && text.trim()) { quiet = 0; turn(text.trim()); }
+    else if (++quiet < 2) setTimeout(listen, 600);
+    else show(vr ? '(想說話時,拍兩下盒子)' : '(想說話時,按「說話」)');
+  });
+}
+
+// ---------------- 一來一往 ----------------
+let busy = false, started = false;
+async function turn(userText) {
+  if (busy) return;
+  busy = true;
+  show('哥:' + userText + '\n…', '#b8f0ff');
+  th.lookAtCamera(3000);
+  try {
+    const o = await askGemini(userText);
+    busy = false;
+    await say(o);
+    setTimeout(listen, 400);   // 說完自動聽你回話
+  } catch (e) {
+    busy = false;
+    th.setMood('sad');
+    show(String(e.message || e));
+  }
+}
+async function start() {
+  if (started) return;
+  started = true;
+  resumeAudio();
+  if (!key()) { show('請先到 App 的「設定 → Gemini 金鑰」輸入金鑰。'); started = false; return; }
+  await turn(history.length ? '(哥又來找你聊天了,先打個招呼,可以提起上次聊到的事)' : '(哥第一次來找你聊天,先開心地打招呼)');
+}
+
+// 2D:按鈕、打字
+const voiceSel = document.getElementById('voice');
+VOICES.forEach(v => { const o = document.createElement('option'); o.value = o.textContent = v; voiceSel.appendChild(o); });
+voiceSel.value = load('xh_voice', VOICES[0]);
+voiceSel.onchange = () => save('xh_voice', voiceSel.value);
+document.getElementById('bTalk').onclick = () => { resumeAudio(); if (!started) start(); else listen(); };
+const txt = document.getElementById('txt');
+function sendTxt() { resumeAudio(); const v = txt.value.trim(); if (!v) return; txt.value = ''; if (!started) started = true; turn(v); }
+document.getElementById('bSend').onclick = sendTxt;
+txt.addEventListener('keydown', e => { if (e.key === 'Enter') sendTxt(); });
+show(key() ? '按「說話」開始,或戴上 VR 盒子(進入後小慧會先打招呼)' : '請先到 App 的「設定 → Gemini 金鑰」輸入金鑰。');
+
+// 2D:手指拖動看四周
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, yaw, pitch }; });
+addEventListener('pointermove', e => {
+  if (!drag || vr) return;
+  const k = 90 / Math.max(innerHeight, 1);
+  yaw = drag.yaw - (e.clientX - drag.x) * k;
+  pitch = Math.max(-60, Math.min(60, drag.pitch + (e.clientY - drag.y) * k));
+});
+addEventListener('pointerup', () => { drag = null; });
+
+function resize() { renderer.setSize(innerWidth, innerHeight); }
+addEventListener('resize', resize);
+resize();
+
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now();
+  th.animate(Math.min(100, now - last));
+  last = now;
+  head.rotation.set(pitch * DEG, -yaw * DEG, -roll * DEG, 'YXZ');
+  head.updateMatrixWorld(true);
+  const w = innerWidth, h = innerHeight;
+  if (vr) {
+    [camL, camR].forEach(c => { c.fov = vfov; c.aspect = w / h; c.updateProjectionMatrix(); });
+    renderer.setScissorTest(true);
+    renderer.setViewport(0, 0, w / 2, h); renderer.setScissor(0, 0, w / 2, h);
+    renderer.render(scene, camL);
+    renderer.setViewport(w / 2, 0, w / 2, h); renderer.setScissor(w / 2, 0, w / 2, h);
+    renderer.render(scene, camR);
+    renderer.setScissorTest(false);
+  } else {
+    camM.aspect = w / h; camM.updateProjectionMatrix();
+    renderer.setViewport(0, 0, w, h);
+    renderer.render(scene, camM);
+  }
+});
+window.__chat = { th, head, camM };   // 測試用
+</script>
+</body>
+</html>

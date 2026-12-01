@@ -43,7 +43,7 @@ class StartupTest {
         findButton(root, "VR")!!.performClick()
         a.onBackPressed()
         a.onBackPressed()                                  // → 首頁
-        findButton(root, "3D 立體")!!.performClick()        // 3D 立體(試作)
+        findButton(root, "和小慧聊天")!!.performClick()      // 和小慧聊天
         findButton(root, "VR")!!.performClick()
         a.onBackPressed()
         a.onBackPressed()                                  // → 首頁
