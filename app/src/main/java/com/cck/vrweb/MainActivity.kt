@@ -1210,6 +1210,7 @@ class MainActivity : Activity(), SensorEventListener {
             "從相簿選小慧的照片(可選多張,會輪流換姿勢)",
             "改回預設圖片" + if (n > 0) "(目前用自選的 $n 張)" else "(目前就是預設)",
             "清除小慧陪看時記得的事",
+            "小慧的聲音:" + companion.voice() + "(點一下選擇、試聽)",
         )
         val dlg = AlertDialog.Builder(this)
             .setTitle("電影院陪看(小慧)")
@@ -1223,6 +1224,18 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                     2 -> { companion.clearPhotos(); toast("已改回預設圖片") }
                     3 -> { companion.forget(); toast("已清除") }
+                    4 -> {
+                        val vs = CinemaMate.VOICES
+                        val d2 = AlertDialog.Builder(this)
+                            .setTitle("小慧的聲音(選了會唸一句試聽)")
+                            .setSingleChoiceItems(vs, vs.indexOf(companion.voice()).coerceAtLeast(0)) { d, k ->
+                                companion.preview(vs[k])
+                                d.dismiss()
+                            }
+                            .create()
+                        d2.setOnDismissListener { hideSystemBars() }
+                        d2.show()
+                    }
                 }
             }
             .create()

@@ -169,6 +169,7 @@ class VrRenderer(
             uniform sampler2D uComp;
             uniform vec4 uCompRect;
             uniform float uShowComp;
+            uniform float uCompShift;
             varying vec2 vUv;
             // 電影院陪看:旁邊座位的小慧(圖片,依經緯度貼在空間中;預乘 alpha)
             vec4 companion(vec3 d) {
@@ -183,7 +184,8 @@ class VrRenderer(
                 vec2 c = vUv * 2.0 - 1.0;
                 c *= 1.0 + uK * dot(c, c) * 0.25;
                 vec3 d = uHead * vec3(c.x * uTan.x, c.y * uTan.y, 1.0);
-                vec4 comp = companion(d);
+                // 她坐得很近:左右眼看到的位置差一點(左眼偏右、右眼偏左),看起來比螢幕近
+                vec4 comp = companion(uHead * vec3((c.x + uCompShift) * uTan.x, c.y * uTan.y, 1.0));
                 float cc = uZo * uZo - 1.0;
                 float b = 2.0 * uZo * d.z;
                 // 圓柱螢幕:從自己的位置 (0, 0, uZo) 沿視線找到螢幕上的點
@@ -350,6 +352,7 @@ class VrRenderer(
         val uComp = GLES20.glGetUniformLocation(id, "uComp")
         val uCompRect = GLES20.glGetUniformLocation(id, "uCompRect")
         val uShowComp = GLES20.glGetUniformLocation(id, "uShowComp")
+        val uCompShift = GLES20.glGetUniformLocation(id, "uCompShift")
     }
 
     // [0] = 直接用 OES 材質,[1] = 用 Mipmap 的 2D 材質
@@ -392,7 +395,10 @@ class VrRenderer(
     // 電影院陪看:小慧的圖片 + 字幕(在主執行緒畫好,下一格上傳)
     @Volatile var showCompanion = false
     /** 圖片在空間中的位置:[中心經度, 中心緯度, 半寬, 半高](弧度;經度負 = 左邊) */
-    @Volatile var compRect = floatArrayOf(-1.05f, -0.12f, 0.28f, 0.465f)
+    // 坐在左邊隔壁:左邊約 80 度、臉大約和眼睛同高;圖片上面 200 是字幕(在她頭上方)
+    @Volatile var compRect = floatArrayOf(-1.40f, -0.27f, 0.37f, 0.62f)
+    /** 她離你多近:兩眼各偏移的角度(弧度);0.043 ≈ 0.75 公尺 */
+    @Volatile var compNear = 0.043f
     private var compTex = 0
     private var compBitmap: Bitmap? = null
     private var compDirty = false
@@ -749,7 +755,7 @@ class VrRenderer(
                 drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat())
             } else if (isCurved()) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
-                drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH)
+                drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH, side)
             } else {
                 val z = zoom * (if (m == MODE_2D) autoZoom else 1f)
                 val vy = cy + lift * viewH
@@ -824,7 +830,7 @@ class VrRenderer(
     @Volatile var panX = 0f
 
     /** 曲面巨幕:螢幕寬度 = 張開的角度,高度依影片比例 */
-    private fun drawCurve(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float) {
+    private fun drawCurve(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, side: Float = 0f) {
         val p = curveProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
@@ -862,6 +868,8 @@ class VrRenderer(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             val r = compRect
             GLES20.glUniform4f(p.uCompRect, r[0], r[1], r[2], r[3])
+            val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
+            GLES20.glUniform1f(p.uCompShift, side * compNear / tx.coerceAtLeast(0.1f))
         }
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)

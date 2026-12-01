@@ -89,7 +89,7 @@
 
 **電影院陪看(小慧)**(`CinemaMate.kt`,電影院模式 + 網頁瀏覽 / 我的影片 + VR)
 - 角色:小慧是女朋友(30 多歲、叫「哥」),和「和小慧聊天」的女兒設定不同,記憶分開存(prefs `gf_history` / `gf_facts`)
-- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 800 人物、下 200 字幕),`FS_CURVE` 依經緯度貼在左邊(`compRect` 預設經度 -60 度);圖片在 `assets/companion/0~2.png`(暫用 3D 人物畫的),自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周去掉單色背景)
+- 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 200 字幕在她頭上方、下 800 人物),`FS_CURVE` 依經緯度貼在左邊隔壁(`compRect` 經度 -80 度),`compNear` 讓兩眼有視差(約 0.75 公尺);圖片在 `assets/companion/0~2.png`(暫用 3D 人物畫的),自選的存在 `filesDir/companion/*.png`(匯入時縮到 600×800、從四周去掉單色背景)
 - 操作:看向左邊(`lastAz < -0.45`)拍兩下 = `talk()`;她說話時拍兩下 = 停;語音辨識結果依畫面分給聊天頁或陪看(`heardText` / `listenEnd`)
 - Gemini 呼叫邏輯和 chat.html 相同(lite 優先、少思考寫法依序試),但用 Kotlin 寫(電影院是 App 自己畫的,不是網頁);語音 AudioTrack 播放;影片音量用 JS 設 `video.volume`(0.2 / 1.0)
 - 只告訴她影片標題和播放時間,不送畫面(使用者擔心免費額度)

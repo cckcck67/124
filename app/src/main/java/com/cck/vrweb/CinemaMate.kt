@@ -44,7 +44,7 @@ class CinemaMate(
         private const val MORE_MS = 2500L           // 說話停頓多久算說完(網頁版一樣)
         private const val POSE_MS = 25_000L         // 多久換一個姿勢
         private const val DUCK = 0.2                // 說話時影片音量
-        private const val VOICE = "Leda"
+        val VOICES = arrayOf("Leda", "Aoede", "Kore", "Zephyr", "Despina", "Callirrhoe")
         fun photoDir(ctx: Context) = File(ctx.filesDir, "companion")
     }
 
@@ -78,17 +78,19 @@ class CinemaMate(
         renderer.updateCompanion { b ->
             b.eraseColor(Color.TRANSPARENT)
             val c = Canvas(b)
-            val area = VrRenderer.COMP_W.toFloat() to 800f
+            // 上面 200 是字幕(在她頭上方,看她的時候順便看得到),下面 800 是人物
+            val W = VrRenderer.COMP_W.toFloat()
             if (img != null) {
-                // 等比例放進上面 800 高的區域,貼齊下緣(坐在椅子上)
-                val s = minOf(area.first / img.width, area.second / img.height)
+                // 等比例放進下面 800 高的區域,貼齊下緣(坐在椅子上)
+                val s = minOf(W / img.width, 800f / img.height)
                 val w = img.width * s; val h = img.height * s
-                c.drawBitmap(img, null, RectF((area.first - w) / 2, area.second - h, (area.first + w) / 2, area.second), Paint(Paint.FILTER_BITMAP_FLAG))
+                c.drawBitmap(img, null, RectF((W - w) / 2, 1000f - h, (W + w) / 2, 1000f), Paint(Paint.FILTER_BITMAP_FLAG))
             }
             if (caption.isNotEmpty()) {
-                val lines = wrap(caption, area.first - 40).takeLast(4)
-                val top = 800f + 4
-                c.drawRoundRect(RectF(6f, top, area.first - 6, top + 22 + lines.size * 46f), 18f, 18f, boxPaint)
+                val lines = wrap(caption, W - 40).takeLast(4)
+                val bottom = 196f
+                val top = bottom - 22 - lines.size * 46f
+                c.drawRoundRect(RectF(6f, top, W - 6, bottom), 18f, 18f, boxPaint)
                 textPaint.color = captionColor
                 lines.forEachIndexed { i, l -> c.drawText(l, 20f, top + 50 + i * 46f, textPaint) }
             }
@@ -338,9 +340,9 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
     private var track: AudioTrack? = null
     private val speakDone = Runnable { finishSpeaking() }
 
-    private fun say(reply: String) {
+    private fun say(reply: String, fromPreview: Boolean = false) {
         speaking = true
-        duck()
+        if (!fromPreview) duck()
         setCaption(reply)
         if (photos.size > 1) { poseIdx = (poseIdx + 1) % photos.size; redraw() }
         io.execute {
@@ -373,7 +375,7 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))))
             .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
-                .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", VOICE)))))
+                .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice())))))
         val res = callModels(ttsModels.take(2), body, false, 12000) ?: return null
         val parts = res.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return null
         var inline: JSONObject? = null
@@ -383,20 +385,24 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         val bytes = android.util.Base64.decode(d.getString("data"), android.util.Base64.DEFAULT)
         val n = bytes.size / 2
         val s = ShortArray(n) { i -> ((bytes[2 * i].toInt() and 0xFF) or (bytes[2 * i + 1].toInt() shl 8)).toShort() }
-        var end = n
+        // 結尾的底噪(沙沙聲)切掉:依這句話本身的音量判斷,比說話聲小很多的結尾都切掉
         val win = rate / 50
-        while (end > win) {
+        val nw = n / win
+        val rms = DoubleArray(nw) { w ->
             var e = 0.0
-            for (i in end - win until end) { val v = s[i] / 32768.0; e += v * v }
-            if (sqrt(e / win) > 0.02) break
-            end -= win
+            for (i in w * win until (w + 1) * win) { val v = s[i] / 32768.0; e += v * v }
+            sqrt(e / win)
         }
-        end = minOf(n, end + rate * 15 / 100)
-        val fade = minOf(rate * 3 / 100, end / 4)
-        for (i in 0 until fade) {
-            s[i] = (s[i] * i / fade).toShort()
-            s[end - 1 - i] = (s[end - 1 - i] * i / fade).toShort()
-        }
+        val speech = rms.sorted().let { if (it.isEmpty()) 0.0 else it[(it.size * 3) / 4] }
+        val th = maxOf(0.015, speech * 0.12)
+        var w = nw
+        while (w > 0 && rms[w - 1] < th) w--
+        var end = minOf(n, w * win + rate * 12 / 100)
+        if (end < win) end = n
+        val fade = minOf(rate * 8 / 100, end / 4)
+        val fadeIn = minOf(rate * 2 / 100, end / 4)
+        for (i in 0 until fadeIn) s[i] = (s[i] * i / fadeIn).toShort()
+        for (i in 0 until fade) s[end - 1 - i] = (s[end - 1 - i] * i / fade).toShort()
         return s.copyOf(maxOf(1, end)) to rate
     }
 
@@ -468,6 +474,18 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         }
         b.setPixels(px, 0, w, 0, 0, w, h)
         b.setHasAlpha(true)
+    }
+
+    fun voice() = prefs.getString("gfVoice", VOICES[0]) ?: VOICES[0]
+
+    /** 換聲音後試聽一句 */
+    fun preview(v: String) {
+        prefs.edit().putString("gfVoice", v).apply()
+        if (key().isBlank()) return
+        io.execute {
+            try { pickModels() } catch (e: Exception) {}
+            main.post { if (!speaking) say("哥,我是小慧,這個聲音你喜歡嗎?", fromPreview = true) }
+        }
     }
 
     fun photoCount() = photoDir(ctx).listFiles { f -> f.name.endsWith(".png") }?.size ?: 0
