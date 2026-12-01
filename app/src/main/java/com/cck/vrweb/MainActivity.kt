@@ -372,7 +372,7 @@ class MainActivity : Activity(), SensorEventListener {
             tile("網頁瀏覽", "YouTube・各種網站", "globe", "01 // WEB", true) { goWeb() },
             tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "02 // FLIGHT", true) { goFlight() },
             tile("我的影片", "手機裡的 3D / 360 影片", "video", "03 // VIDEO", true) { showMyVideos() },
-            tile("3D 立體", "立體人物・試作", "cube", "04 // 3D", true) { goModel() },
+            tile("3D 立體", "會動的立體人物・試作", "cube", "04 // 3D", true) { goModel() },
         )
         for (r in 0 until 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -2599,7 +2599,7 @@ class MainActivity : Activity(), SensorEventListener {
         lastStatusPoll = SystemClock.uptimeMillis()
         if (screen == SCREEN_MODEL) {
             menu.hasVideo = false
-            menu.infoText = "3D 立體(試作):拍盒子兩下 = 人物靠近 / 退後"
+            menu.infoText = "3D 立體:看左右拍兩下 = 繞過去・正前方 = 動作・抬頭 = 換人物"
             redrawPanel(force = true)
             return
         }

@@ -8,26 +8,58 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #050d1a; color: #eefaff;
     font-family: sans-serif; touch-action: none; }
   canvas { display: block; }
-  #info { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px 12px; font-size: 12px;
-    color: #6fb2e6; background: rgba(5, 13, 26, 0.7); }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px; background: rgba(5, 13, 26, 0.75); }
+  #btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  #btns button { font-size: 16px; padding: 10px 14px; color: #eefaff; background: #0a2a4f;
+    border: 1px solid #2fa8ff; border-radius: 6px; }
+  #credit { margin-top: 6px; font-size: 11px; color: #6fb2e6; text-align: center; }
   #msg { position: fixed; left: 0; right: 0; top: 40%; text-align: center; font-size: 18px; color: #7fecff; }
-  .vr #info, .vr #msg { display: none; }
+  .vr #bar, .vr #msg { display: none; }
 </style>
 </head>
 <body>
 <div id="msg">載入中…</div>
-<div id="info">手指拖動 = 看四周・點兩下 = 人物靠近 / 退後<br>模型:Woman Seated V13,作者 Fadly.W(ART &amp; MODELING),CC BY 4.0</div>
+<div id="bar">
+  <div id="btns">
+    <button id="bLeft">◀ 往左繞</button>
+    <button id="bAct">動作 / 遠近</button>
+    <button id="bRight">往右繞 ▶</button>
+    <button id="bNext">換人物</button>
+  </div>
+  <div id="credit"></div>
+</div>
 <script src="lib/three.min.js"></script>
 <script src="lib/GLTFLoader.js"></script>
 <script>
-// 3D 立體測試:左右兩眼用兩台相機(相距 6.4 公分)各畫一半,App 用「左右3D」模式分給兩眼。
-// 頭的方向由 App 傳進來(vrLook),1 比 1 跟著轉;拍盒子兩下(vrKnock)人物慢慢靠近 / 退後。
+// 3D 立體:左右兩眼用兩台相機(相距 6.4 公分)各畫一半,App 用「左右3D」模式分給兩眼。
+// 頭的方向由 App 傳進來(vrLook),1 比 1 跟著轉。拍盒子兩下(vrKnock)依看的方向:
+//   看左 / 右邊 → 繞著人物移到那一邊 45 度(畫面淡黑、換位置、再亮,不會有滑動感)
+//   看正前方   → 機器人:下一個動作和表情;坐著的人:換遠近(一樣淡黑換位置)
+//   抬頭       → 換人物
 (function () {
   var EYE_SEP = 0.064;      // 兩眼距離(公尺)
   var EYE_H = 1.15;         // 坐著時眼睛高度
-  var DISTANCES = [2.0, 1.3, 0.8];   // 人物距離(公尺),拍兩下輪流
-  var MODEL_URL = 'models/woman_seated.glb';
-  var MODEL_H = 1.25;       // 坐著的人大約多高
+  var DISTANCES = [2.0, 1.3, 0.8];
+  var SIDE_DEG = 25;        // 頭轉超過幾度算「看左 / 右邊」
+  var UP_DEG = 20;          // 抬頭超過幾度算「抬頭」
+
+  var CHARS = [
+    { name: '機器人', url: 'models/robot.glb', height: 1.5,
+      credit: '機器人模型:RobotExpressive,Tomás Laulhé(Quaternius),CC0' },
+    { name: '坐著的人', url: 'models/woman_seated.glb', height: 1.25,
+      credit: '人物模型:Woman Seated V13,作者 Fadly.W(ART &amp; MODELING),CC BY 4.0' },
+  ];
+  // 機器人的動作順序;face = 表情(生氣 / 驚訝 / 難過),loop = 一直重複到下一個動作
+  var ACTS = [
+    { clip: 'Wave', name: '揮手' },
+    { clip: 'Yes', name: '點頭' },
+    { clip: 'No', name: '搖頭(生氣)', face: 'Angry' },
+    { clip: 'ThumbsUp', name: '比讚' },
+    { clip: 'Jump', name: '跳(驚訝)', face: 'Surprised' },
+    { clip: 'Idle', name: '難過', face: 'Sad', loop: true },
+    { clip: 'Dance', name: '跳舞', loop: true },
+    { clip: 'Idle', name: '休息', loop: true },
+  ];
 
   var vr = false;
   var vfov = 60;            // 單眼畫面上下的視角(App 依 VR 視野和畫面大小算好傳進來)
@@ -42,98 +74,213 @@
   scene.background = new THREE.Color(0x0a1c33);
   scene.fog = new THREE.Fog(0x0a1c33, 8, 30);
   scene.add(new THREE.HemisphereLight(0xdfefff, 0x203040, 0.9));
-  var sun = new THREE.DirectionalLight(0xffffff, 0.6);
+  var sun = new THREE.DirectionalLight(0xffffff, 0.8);
   sun.position.set(2, 4, 3);
   scene.add(sun);
 
-  // 地面格子:每 0.5 公尺一格,幫眼睛判斷遠近
-  var grid = new THREE.GridHelper(40, 80, 0x2fa8ff, 0x16406a);
-  scene.add(grid);
-
-  // 不同距離的柱子(1、2、4、8 公尺,左右兩側),測試遠近的立體感
+  // 地面格子(每 0.5 公尺一格)和四周不同距離的柱子,幫眼睛判斷遠近。
+  // 用畫好粗線的貼圖(不用細線):VR 時每眼畫面會先壓成一半寬,細線會消失
+  var gc = document.createElement('canvas');
+  gc.width = gc.height = 256;
+  var gg = gc.getContext('2d');
+  gg.fillStyle = '#0b2442'; gg.fillRect(0, 0, 256, 256);
+  gg.strokeStyle = '#2fa8ff'; gg.lineWidth = 14;
+  gg.strokeRect(0, 0, 256, 256);
+  var gridTex = new THREE.CanvasTexture(gc);
+  gridTex.wrapS = gridTex.wrapT = THREE.RepeatWrapping;
+  gridTex.repeat.set(80, 80);
+  gridTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  gridTex.encoding = THREE.sRGBEncoding;
+  var floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshBasicMaterial({ map: gridTex }));
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
   var pillarMat = new THREE.MeshStandardMaterial({ color: 0x4f9bff, roughness: 0.6 });
-  [[-1.2, 1], [1.2, 2], [-2.0, 4], [2.6, 8]].forEach(function (p) {
+  [[-1.5, -3], [2.2, -5], [-3.5, 3], [4, 1.5], [0.5, -9], [-6, -4], [3, 6]].forEach(function (p) {
     var m = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.2, 24), pillarMat);
-    m.position.set(p[0], 1.1, -p[1]);
+    m.position.set(p[0], 1.1, p[1]);
     scene.add(m);
   });
 
-  // 人物放在這個節點上,靠近 / 退後只移動它(自己不動,比較不會暈)
+  // 人物固定在原點;自己(rig)繞著人物換位置
   var stage = new THREE.Group();
   scene.add(stage);
+  var rig = new THREE.Group();
+  scene.add(rig);
+  var orbit = 0;            // 繞到哪個角度(度,0 = 正面)
   var distIdx = 0;
-  var dist = DISTANCES[0], distFrom = dist, distTo = dist, distT = 1;
-  stage.position.set(0, 0, -dist);
-
-  // 還沒有模型時的替代物:一顆球和一個方塊,一樣可以看立體感
-  var fallback = new THREE.Group();
-  var ball = new THREE.Mesh(new THREE.SphereGeometry(0.25, 32, 24),
-    new THREE.MeshStandardMaterial({ color: 0xff6040, roughness: 0.4 }));
-  ball.position.set(0, 1.0, 0);
-  var box = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5),
-    new THREE.MeshStandardMaterial({ color: 0x4cff9a, roughness: 0.5 }));
-  box.position.set(0, 0.25, 0);
-  fallback.add(ball, box);
-  stage.add(fallback);
-
-  var msg = document.getElementById('msg');
-  new THREE.GLTFLoader().load(MODEL_URL, function (gltf) {
-    var model = gltf.scene;
-    // 依模型大小縮放到坐著的人的高度,放在地上、置中
-    var b = new THREE.Box3().setFromObject(model);
-    var size = b.getSize(new THREE.Vector3());
-    var s = MODEL_H / Math.max(size.y, 1e-6);
-    model.scale.setScalar(s);
-    b = new THREE.Box3().setFromObject(model);
-    var c = b.getCenter(new THREE.Vector3());
-    model.position.x -= c.x;
-    model.position.z -= c.z;
-    model.position.y -= b.min.y;
-    stage.remove(fallback);
-    stage.add(model);
-    msg.textContent = '';
-  }, undefined, function () {
-    msg.textContent = '(還沒有人物模型,先用球和方塊測試立體感)';
-  });
+  function placeRig() {
+    var d = DISTANCES[distIdx], a = orbit * Math.PI / 180;
+    rig.position.set(d * Math.sin(a), 0, d * Math.cos(a));
+    rig.rotation.set(0, a, 0);
+  }
+  placeRig();
 
   // 頭:兩台相機掛在頭上,左右各偏半個眼距
   var head = new THREE.Object3D();
   head.position.set(0, EYE_H, 0);
-  scene.add(head);
+  rig.add(head);
   var camL = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
   var camR = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
-  var camM = new THREE.PerspectiveCamera(vfov, 1, 0.05, 100);
+  var camM = new THREE.PerspectiveCamera(60, 1, 0.05, 100);
   camL.position.x = -EYE_SEP / 2;
   camR.position.x = EYE_SEP / 2;
   head.add(camL, camR, camM);
 
-  function resize() {
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  }
-  window.addEventListener('resize', resize);
-  resize();
+  // 換位置時的淡黑:頭前面一片黑色
+  var fadeMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthTest: false });
+  var fadePlane = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), fadeMat);
+  fadePlane.position.z = -0.1;
+  fadePlane.renderOrder = 999;
+  head.add(fadePlane);
+  var fade = null;          // { t, change }:0~0.3 秒變黑、換位置、再 0.4 秒亮回來
+  function moveWithFade(change) { if (!fade) fade = { t: 0, change: change, done: false }; }
 
-  // App 呼叫:VR 中頭的方向(度)
+  // 文字牌(動作名稱、操作說明):畫在小畫布上,當成貼圖
+  function makeLabel(w) {
+    var cv = document.createElement('canvas');
+    cv.width = 1024; cv.height = 192;
+    var tex = new THREE.CanvasTexture(cv);
+    var sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+    sp.scale.set(w, w * 192 / 1024, 1);
+    sp.renderOrder = 998;
+    sp.visible = false;
+    sp.userData = { cv: cv, tex: tex, until: 0 };
+    return sp;
+  }
+  function showLabel(sp, lines, sec) {
+    var cv = sp.userData.cv, g = cv.getContext('2d');
+    g.clearRect(0, 0, cv.width, cv.height);
+    g.fillStyle = 'rgba(5,13,26,0.8)';
+    g.fillRect(0, 0, cv.width, cv.height);
+    g.strokeStyle = '#2fa8ff'; g.lineWidth = 6; g.strokeRect(3, 3, cv.width - 6, cv.height - 6);
+    g.fillStyle = '#eefaff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    var fs = lines.length > 1 ? 64 : 96;
+    g.font = 'bold ' + fs + 'px sans-serif';
+    // 字太長就縮小,整行都放得進牌子
+    var widest = Math.max.apply(null, lines.map(function (s) { return g.measureText(s).width; }));
+    if (widest > cv.width * 0.92) { fs = Math.floor(fs * cv.width * 0.92 / widest); g.font = 'bold ' + fs + 'px sans-serif'; }
+    lines.forEach(function (s, i) { g.fillText(s, 512, 96 + (i - (lines.length - 1) / 2) * fs * 1.15); });
+    sp.userData.tex.needsUpdate = true;
+    sp.visible = true;
+    sp.userData.until = performance.now() + sec * 1000;
+  }
+  var actLabel = makeLabel(0.9);      // 人物頭上:動作名稱
+  stage.add(actLabel);
+  var helpLabel = makeLabel(1.6);     // 自己前方:操作說明
+  helpLabel.position.set(0, EYE_H + 0.45, -2.2);
+  rig.add(helpLabel);
+
+  // ---- 人物 ----
+  var loader = new THREE.GLTFLoader();
+  var cur = 0;              // 目前的人物
+  var loaded = [];          // 每個人物:{ root, mixer, actions, faces, height }
+  var actIdx = -1;
+  var msg = document.getElementById('msg');
+  var credit = document.getElementById('credit');
+
+  function load(i, cb) {
+    if (loaded[i]) { cb(); return; }
+    msg.textContent = '載入中…';
+    loader.load(CHARS[i].url, function (gltf) {
+      var root = gltf.scene;
+      var b = new THREE.Box3().setFromObject(root);
+      root.scale.setScalar(CHARS[i].height / Math.max(b.getSize(new THREE.Vector3()).y, 1e-6));
+      b = new THREE.Box3().setFromObject(root);
+      var c = b.getCenter(new THREE.Vector3());
+      root.position.x -= c.x; root.position.z -= c.z; root.position.y -= b.min.y;
+      var item = { root: root, mixer: null, actions: {}, faces: [] };
+      if (gltf.animations.length) {
+        item.mixer = new THREE.AnimationMixer(root);
+        gltf.animations.forEach(function (clip) { item.actions[clip.name] = item.mixer.clipAction(clip); });
+        item.mixer.addEventListener('finished', function () { if (loaded[cur] === item) playIdle(item); });
+      }
+      root.traverse(function (o) { if (o.morphTargetDictionary) item.faces.push(o); });
+      loaded[i] = item;
+      msg.textContent = '';
+      cb();
+    }, undefined, function () { msg.textContent = '人物模型載入失敗'; });
+  }
+
+  function setFace(item, name) {
+    item.faces.forEach(function (m) {
+      for (var k in m.morphTargetDictionary) m.morphTargetInfluences[m.morphTargetDictionary[k]] = (k === name) ? 1 : 0;
+    });
+  }
+
+  var currentAction = null;
+  function play(item, clip, loop) {
+    var a = item.actions[clip];
+    if (!a) return;
+    a.reset();
+    a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+    a.clampWhenFinished = !loop;
+    if (currentAction && currentAction !== a) a.crossFadeFrom(currentAction, 0.4, false);
+    a.play();
+    currentAction = a;
+  }
+  function playIdle(item) { play(item, 'Idle', true); setFace(item, ''); }
+
+  function show(i) {
+    load(i, function () {
+      stage.children.slice().forEach(function (o) { if (o !== actLabel) stage.remove(o); });
+      cur = i;
+      var item = loaded[i];
+      stage.add(item.root);
+      actLabel.position.set(0, CHARS[i].height + 0.35, 0);
+      currentAction = null;
+      actIdx = -1;
+      if (item.mixer) playIdle(item);
+      credit.innerHTML = CHARS[i].credit;
+      showLabel(actLabel, [CHARS[i].name], 2.5);
+    });
+  }
+  show(0);
+
+  function nextAction() {
+    var item = loaded[cur];
+    if (!item) return;
+    if (!item.mixer) {
+      // 不會動的人物:換遠近(淡黑換位置)
+      moveWithFade(function () { distIdx = (distIdx + 1) % DISTANCES.length; });
+      return;
+    }
+    actIdx = (actIdx + 1) % ACTS.length;
+    var a = ACTS[actIdx];
+    play(item, a.clip, !!a.loop);
+    setFace(item, a.face || '');
+    showLabel(actLabel, [a.name], 2.5);
+  }
+  function goAround(dir) { moveWithFade(function () { orbit = (orbit + dir * 45 + 360) % 360; }); }
+  function nextChar() { moveWithFade(function () { show((cur + 1) % CHARS.length); }); }
+
+  // ---- App 呼叫 ----
   window.vrLook = function (right, up) { yaw = right; pitch = up; };
-  // App 呼叫:是否在 VR、單眼上下視角
+  var helpShown = false;
   window.vrModelConfig = function (isVr, fov) {
+    var was = vr;
     vr = !!isVr;
     if (fov > 10 && fov < 170) vfov = fov;
     document.body.className = vr ? 'vr' : '';
+    if (vr && !was) {
+      helpShown = true;
+      showLabel(helpLabel, ['看左 / 右邊拍兩下 = 繞過去', '正前方拍兩下 = 動作・抬頭拍兩下 = 換人物'], 8);
+    }
   };
-  // App 呼叫:拍盒子兩下 → 人物換下一個距離(2.5 秒慢慢移過去)
   window.vrKnock = function () {
-    distIdx = (distIdx + 1) % DISTANCES.length;
-    distFrom = dist; distTo = DISTANCES[distIdx]; distT = 0;
+    if (pitch > UP_DEG) nextChar();
+    else if (yaw < -SIDE_DEG) goAround(-1);
+    else if (yaw > SIDE_DEG) goAround(1);
+    else nextAction();
   };
 
-  // 2D:手指拖動看四周,點兩下換距離
-  var drag = null, lastTap = 0;
+  // ---- 2D:手指拖動看四周,下方按鈕操作 ----
+  document.getElementById('bLeft').onclick = function () { goAround(-1); };
+  document.getElementById('bRight').onclick = function () { goAround(1); };
+  document.getElementById('bAct').onclick = nextAction;
+  document.getElementById('bNext').onclick = nextChar;
+  var drag = null;
   renderer.domElement.addEventListener('pointerdown', function (e) {
     drag = { x: e.clientX, y: e.clientY, yaw: yaw, pitch: pitch };
-    var now = Date.now();
-    if (now - lastTap < 350) window.vrKnock();
-    lastTap = now;
   });
   window.addEventListener('pointermove', function (e) {
     if (!drag || vr) return;
@@ -143,17 +290,27 @@
   });
   window.addEventListener('pointerup', function () { drag = null; });
 
+  function resize() { renderer.setSize(window.innerWidth, window.innerHeight); }
+  window.addEventListener('resize', resize);
+  resize();
+
   var DEG = Math.PI / 180;
   var last = performance.now();
   function frame(now) {
     var dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (distT < 1) {
-      distT = Math.min(1, distT + dt / 2.5);
-      var e = distT * distT * (3 - 2 * distT);   // 慢慢開始、慢慢停
-      dist = distFrom + (distTo - distFrom) * e;
-      stage.position.z = -dist;
+    var item = loaded[cur];
+    if (item && item.mixer) item.mixer.update(dt);
+    if (fade) {
+      fade.t += dt;
+      if (fade.t < 0.3) fadeMat.opacity = fade.t / 0.3;
+      else {
+        if (!fade.done) { fade.done = true; fade.change(); placeRig(); }
+        fadeMat.opacity = Math.max(0, 1 - (fade.t - 0.3) / 0.4);
+        if (fade.t >= 0.7) { fade = null; fadeMat.opacity = 0; }
+      }
     }
+    [actLabel, helpLabel].forEach(function (sp) { if (sp.visible && now > sp.userData.until) sp.visible = false; });
     head.rotation.set(pitch * DEG, -yaw * DEG, 0, 'YXZ');
     var w = window.innerWidth, h = window.innerHeight;
     if (vr) {
@@ -166,7 +323,7 @@
       renderer.render(scene, camR);
       renderer.setScissorTest(false);
     } else {
-      camM.fov = 60; camM.aspect = w / h; camM.updateProjectionMatrix();
+      camM.aspect = w / h; camM.updateProjectionMatrix();
       renderer.setViewport(0, 0, w, h);
       renderer.render(scene, camM);
     }

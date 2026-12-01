@@ -5,3 +5,7 @@ woman_seated.glb
 
 lib/three.min.js, lib/GLTFLoader.js
   three.js r147, MIT License (see lib/three-LICENSE.txt)
+
+robot.glb
+  "RobotExpressive" by Tomás Laulhé (Quaternius), facial morph targets added by Don McCurdy
+  From the three.js examples (examples/models/gltf/RobotExpressive), License: CC0 1.0
