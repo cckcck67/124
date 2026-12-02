@@ -22,6 +22,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
@@ -137,6 +138,40 @@ class WebPresentation(
     private var resumeSec = -1.0   // 重新載入後要跳回的播放位置(切換畫質用)
     private var resumePlay = true  // 跳回後是否繼續播(回到網頁時重新載入 = 停在那裡)
 
+    /** 擋廣告(設定頁開關);改了之後下一個網頁開始生效 */
+    @Volatile var adBlock = true
+        set(on) {
+            field = on
+            if (::webView.isInitialized) applyAdScript()
+        }
+    @Volatile private var pageIsYouTube = false
+    private var adScript: ScriptHandler? = null
+
+    private fun applyAdScript() {
+        try {
+            if (adBlock && adScript == null &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                adScript = WebViewCompat.addDocumentStartJavaScript(webView, AdBlock.SCRIPT, setOf("*"))
+            } else if (!adBlock) {
+                adScript?.remove()
+                adScript = null
+            }
+        } catch (e: Throwable) {}
+    }
+
+    private val emptyResponse get() =
+        android.webkit.WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
+
+    /** 主畫面看得到的「跳過廣告」按鈕:用真的點擊按下(有些播放器不接受程式點擊) */
+    fun tapSkipButton() {
+        if (!adBlock || pageIsYouTube) return
+        js(AdBlock.FIND_SKIP) { r ->
+            try {
+                if (r != null && r != "null") JSONArray(r).let { tap(it.optDouble(0).toFloat() * screenW, it.optDouble(1).toFloat() * screenH) }
+            } catch (e: Exception) {}
+        }
+    }
+
     private lateinit var root: FrameLayout
     lateinit var webView: WebView
         private set
@@ -174,6 +209,7 @@ class WebPresentation(
         }
         // YouTube:不讓網頁自己用手機陀螺儀轉動 VR 影片視角(改由 App 依頭部方向控制)
         blockOrientation(webView)
+        applyAdScript()
         // 不在每次連線附上 App 名稱(X-Requested-With),網站較難認出是 App 內的網頁
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
@@ -185,6 +221,8 @@ class WebPresentation(
                 val scheme = request.url.scheme ?: return true
                 if (scheme == "vrweb") { onAppCommand(request.url.host ?: ""); return true }
                 if (scheme != "http" && scheme != "https") return true  // 擋掉 intent:// 等跳 App 的連結
+                // 擋廣告:點一下就跳到廣告網站的連結
+                if (adBlock && !pageIsYouTube && AdBlock.isAd(request.url.host)) return true
                 // 進出 YouTube 時換身分,用新身分重新載入
                 if (request.isForMainFrame && applyUa(request.url.toString())) {
                     view.loadUrl(request.url.toString())
@@ -194,6 +232,7 @@ class WebPresentation(
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+                if (adBlock && !pageIsYouTube && !request.isForMainFrame && AdBlock.isAd(request.url.host)) return emptyResponse
                 val r = assetLoader.shouldInterceptRequest(request.url) ?: return null
                 // 模組程式(.mjs / .js)一定要標成 JavaScript,否則瀏覽器不會執行
                 val path = request.url.path ?: ""
@@ -203,6 +242,7 @@ class WebPresentation(
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 lastUrl = url
+                pageIsYouTube = AdBlock.isYouTube(url?.let { android.net.Uri.parse(it).host })
                 onUrlChanged(url)
             }
 

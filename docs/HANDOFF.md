@@ -79,6 +79,16 @@
 - 2D 全螢幕影片:`VrRenderer.fitZoomFactor` 依影片內容比例算 `autoZoom`(乘在畫面大小上)
 - 左右3D(平面):每秒 `analyzeDepth` 把畫面縮成 320×90 讀回,`StereoDepth.farDisparity` 區塊比對取第 85 百分位當最遠景物,換算成 `autoIpd`(最多 ±0.05,每秒最多變 0.005)
 
+**VR180 自動對齊**(`VrRenderer.analyzeDepth` 的 VR180 分支、FS_180 的 `uYaw`)
+- 每 2 秒取兩眼半球正中間(左右 90 度、上下 50 度)縮成 160×90 比對,`StereoDepth.farDisparity` 的遠方視差 × 0.5 = 佔單眼寬度,最多 ±0.03;存在 `autoIpd`,畫的時候兩眼各轉一半(`side * autoIpd / 2`)
+- 手動的「左右間距」(`ipd`)仍是移動整個畫面(對準鏡片),和這個分開
+
+**擋廣告**(`AdBlock.kt`,prefs `adBlock` 預設開,YouTube 不處理)
+- `shouldInterceptRequest` 擋廣告網域(清單在 `AdBlock.HOSTS`,網友回報擋不到時加網域);`shouldOverrideUrlLoading` 擋跳到廣告網站
+- 每個網頁和框架一開始注入 `AdBlock.SCRIPT`:`window.open` 失效、藏浮動小框(影片播放中不掃)、每 1.5 秒找「跳過廣告」按鈕點下;主畫面另由 App 用真的點擊按(`tapSkipButton`)
+
+**定時查網頁**(MainActivity `tick`):影片位置連續 3 次沒變 → 每 `RECT_SLOW_MS`(2 秒)才查;換模式 / 換網頁 / 全螢幕切換時 `refreshCropSoon()` 恢復每 0.4 秒
+
 **電影院陪看(小慧)**(`CinemaMate.kt`;電影院模式 `MODE_CURVE` + 網頁瀏覽 / 我的影片 + VR 時顯示,MainActivity `updateCompanion`)
 - 角色:小慧是女朋友(30 多歲、叫「哥」),話題是回憶、家常、出遊;每次回 1~2 句、40 字內。記憶存在 prefs `gf_history`(最近 20 句)、`gf_facts`(最多 40 條),設定裡可清除
 - 畫面:`VrRenderer.updateCompanion` 畫 600×1000 圖(上 200 字幕在她頭上方、下 800 人物,貼齊下緣),`FS_CURVE` 依經緯度貼在空間中(`compRect` = 中心經度、中心緯度、半寬、半高,弧度),`compNear` 讓兩眼有視差(0.043 ≈ 0.75 公尺)

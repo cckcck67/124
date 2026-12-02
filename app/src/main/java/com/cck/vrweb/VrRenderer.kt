@@ -128,6 +128,7 @@ class VrRenderer(
             uniform float uK;
             uniform vec4 uSrc;
             uniform float uLon;
+            uniform float uYaw;
             varying vec2 vUv;
             void main() {
                 vec2 c = vUv * 2.0 - 1.0;
@@ -135,7 +136,7 @@ class VrRenderer(
                 vec3 d = uHead * vec3(c.x * uTan.x, c.y * uTan.y, 1.0);
                 float lon = atan(d.x, d.z);
                 float lat = atan(d.y, length(d.xz));
-                vec2 uv = vec2(lon * uLon + 0.5, lat / 3.14159265 + 0.5);
+                vec2 uv = vec2(lon * uLon + 0.5 + uYaw, lat / 3.14159265 + 0.5);
                 if (uv.x < 0.0 || uv.x > 1.0) {
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
@@ -343,6 +344,7 @@ class VrRenderer(
         val uHead = GLES20.glGetUniformLocation(id, "uHead")
         val uTan = GLES20.glGetUniformLocation(id, "uTan")
         val uLon = GLES20.glGetUniformLocation(id, "uLon")
+        val uYaw = GLES20.glGetUniformLocation(id, "uYaw")
         val uArc = GLES20.glGetUniformLocation(id, "uArc")
         val uH = GLES20.glGetUniformLocation(id, "uH")
         val uLift = GLES20.glGetUniformLocation(id, "uLift")
@@ -697,9 +699,9 @@ class VrRenderer(
         val halfGap = (gap * viewW / 2f).toInt().coerceIn(0, eyeW / 2)
         // 平面 2D 模式看整頁;其他模式只取網頁中的影片區域
         val c = toTexture(if (m == MODE_2D) floatArrayOf(0f, 0f, 1f, 1f) else crop)
-        if (depthRequest && m == MODE_SBS && !calib) {
+        if (depthRequest && (m == MODE_SBS || m == MODE_VR180) && !calib) {
             depthRequest = false
-            analyzeDepth(c)
+            analyzeDepth(c, m)
         }
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         for (eye in 0..1) {
@@ -752,7 +754,9 @@ class VrRenderer(
             if (isSphere(m)) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
                 val lon = if (m == MODE_TB360) 0.5 / Math.PI else 1.0 / Math.PI
-                drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat())
+                // VR180 依影片自動對齊:左眼往左、右眼往右各轉一半,讓遠方景物左右重合
+                val yaw = if (m == MODE_VR180) side * autoIpd * 0.5f else 0f
+                drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat(), yaw)
             } else if (isCurved()) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
                 drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH, side)
@@ -797,7 +801,7 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawSphere(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, lonScale: Float) {
+    private fun drawSphere(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, lonScale: Float, yaw: Float) {
         val p = sphereProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
@@ -808,6 +812,7 @@ class VrRenderer(
         GLES20.glUniform2f(p.uTan, tx, tx / aspect)
         GLES20.glUniform4f(p.uSrc, sx, sy, ox, oy)
         GLES20.glUniform1f(p.uLon, lonScale)
+        GLES20.glUniform1f(p.uYaw, yaw)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -900,8 +905,12 @@ class VrRenderer(
         return (maxOf(z, z0) / z0).coerceIn(1f, 3f)
     }
 
-    /** 把左右3D 畫面縮小讀回來,算出最遠景物的視差,換算成要加的左右間距 */
-    private fun analyzeDepth(c: FloatArray) {
+    /**
+     * 把左右3D 畫面縮小讀回來,算出最遠景物的視差,換算成要加的左右間距。
+     * VR180:只取兩眼半球正中間的一塊(左右 90 度、上下 50 度,變形最小),
+     * 回傳遠方景物左右差多少(佔單眼影片寬度),畫的時候兩眼各轉一半把它對齊
+     */
+    private fun analyzeDepth(c: FloatArray, m: Int) {
         if (depthFbo == 0) {
             val ids = IntArray(1)
             GLES20.glGenTextures(1, ids, 0); depthTex = ids[0]
@@ -921,13 +930,26 @@ class VrRenderer(
             if (!ok) { onDepth(Float.NaN); return }
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, depthFbo)
-        GLES20.glViewport(0, 0, DEPTH_W, DEPTH_H)
-        drawVideo(0f, 0f, c[2], c[3], c[0], c[1])
+        if (m == MODE_VR180) {
+            val sx = c[2] * 0.5f
+            for (eye in 0..1) {
+                GLES20.glViewport(eye * DEPTH_W / 2, 0, DEPTH_W / 2, DEPTH_H)
+                drawVideo(0f, 0f, sx * 0.5f, c[3] * 0.28f, c[0] + eye * sx + sx * 0.25f, c[1] + c[3] * 0.36f)
+            }
+        } else {
+            GLES20.glViewport(0, 0, DEPTH_W, DEPTH_H)
+            drawVideo(0f, 0f, c[2], c[3], c[0], c[1])
+        }
         depthBuf.position(0)
         GLES20.glReadPixels(0, 0, DEPTH_W, DEPTH_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, depthBuf)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         val d = StereoDepth.farDisparity(depthBuf, DEPTH_W, DEPTH_H)
         if (d.isNaN()) { onDepth(Float.NaN); return }
+        if (m == MODE_VR180) {
+            // 量的範圍是單眼的中間一半寬 → 換成整個單眼寬度的比例;最多修正約 ±5 度
+            onDepth((d * 0.5f).coerceIn(-0.03f, 0.03f))
+            return
+        }
         // 視差(佔單眼影片寬度)→ 螢幕上的像素 → 左右間距(佔單眼寬度,兩眼各移一半)
         val eyeW = viewW / 2f
         val imgW = fitRect(eyeW, viewH.toFloat())[2] * zoom
@@ -949,6 +971,7 @@ class VrRenderer(
         // 兩眼都用左半(同一張圖),上下翻過來
         GLES20.glUniform4f(p.uSrc, 0.5f, -1f, 0f, 1f)
         GLES20.glUniform1f(p.uLon, (1.0 / Math.PI).toFloat())
+        GLES20.glUniform1f(p.uYaw, 0f)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

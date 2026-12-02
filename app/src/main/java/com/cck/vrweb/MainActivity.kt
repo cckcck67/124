@@ -107,6 +107,7 @@ class MainActivity : Activity(), SensorEventListener {
         const val FWD_REPEAT_MS = 800L   // 快進鍵持續看著時的重複間隔
 
         const val TICK_MS = 400L         // 定時檢查網頁捲動 / 影片位置
+        const val RECT_SLOW_MS = 2000L   // 影片位置穩定後多久查一次
         const val UPDATE_CHECK_MS = 30 * 60 * 1000L
         const val PULL_SHOW_PX = 120f    // 網頁在最上面時再往下拉多少就叫出網址列
     }
@@ -449,9 +450,17 @@ class MainActivity : Activity(), SensorEventListener {
             })
             addRow(settingRow("VR 檢測(左右間距、鏡片、空隙、畫面大小):" +
                     if (prefs.getBoolean("calibrated", false)) "已完成,可重新檢測" else "尚未檢測") { startCalibration() })
-            addRow(settingRow("依影片自動調整(2D 畫面大小、左右3D 深度):" +
+            addRow(settingRow("依影片自動調整(2D 畫面大小、左右3D 深度、VR180 左右對齊):" +
                     if (prefs.getBoolean("autoAdjust", true)) "開" else "關") {
                 prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
+                showSettings()
+            })
+            addRow(settingRow("擋廣告(小窗廣告、彈出視窗、自動按「跳過廣告」):" +
+                    if (prefs.getBoolean("adBlock", true)) "開" else "關") {
+                val on = !prefs.getBoolean("adBlock", true)
+                prefs.edit().putBoolean("adBlock", on).apply()
+                presentation?.adBlock = on
+                toast(if (on) "擋廣告已開啟,重新整理網頁後生效" else "擋廣告已關閉,重新整理網頁後生效")
                 showSettings()
             })
             addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
@@ -941,6 +950,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** 切換模式:套用這個模式自己存的設定 */
     private fun setMode(m: Int) {
         if (m != renderer.mode) resetAuto()
+        refreshCropSoon()
         renderer.mode = m
         menu.mode = m
         prefs.edit().putInt("mode", m).apply()
@@ -1483,6 +1493,7 @@ class MainActivity : Activity(), SensorEventListener {
         )
         virtualDisplay = vd
         presentation = WebPresentation(this, vd.display, pageW, pageH).also {
+            it.adBlock = prefs.getBoolean("adBlock", true)
             it.appKey = { prefs.getString("mapsKey", "") ?: "" }
             it.onAppCommand = { cmd ->
                 when (cmd) {
@@ -1492,7 +1503,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             it.onMapError = { code -> handler.post { showMapError(code) } }
             it.onRendererGone = { url, crashed -> handler.post { onWebCrashed(url, crashed) } }
-            it.onUrlChanged = { url -> checkYouTubeVr(url) }
+            it.onUrlChanged = { url -> refreshCropSoon(); checkYouTubeVr(url) }
             it.onFullscreen = { on -> onWebFullscreen(on) }
             it.show()
             it.loadUrl(url, resumeAt)
@@ -1584,18 +1595,37 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                 }
                 if (vrMode && !calibrating) autoAdjust(p)
-                if (renderer.vrMode && renderer.mode != VrRenderer.MODE_2D) {
+                val now = SystemClock.uptimeMillis()
+                // 影片位置穩定(連續 3 次沒變)後改成約 2 秒查一次,減少打擾網頁播放(會造成每隔幾秒頓一下)
+                val rectEvery = if (rectStable >= 3) RECT_SLOW_MS else 0L
+                if (renderer.vrMode && renderer.mode != VrRenderer.MODE_2D && now - lastRectAt >= rectEvery) {
+                    lastRectAt = now
                     // 找出影片在網頁中的位置,VR 畫面只取影片本身
                     // YouTube 環顧:取整個播放器(畫面由 YouTube 自己轉好)
                     p.videoRect(renderer.mode == VrRenderer.MODE_YT) { r ->
-                        renderer.crop = toCrop(r)
-                        redraw()
+                        val c = toCrop(r)
+                        val old = renderer.crop
+                        val same = (0..3).all { abs(c[it] - old[it]) < 0.002f }
+                        rectStable = if (same) rectStable + 1 else 0
+                        if (!same) { renderer.crop = c; redraw() }
                     }
+                }
+                // 擋廣告:主畫面出現「跳過廣告」按鈕就按下(網頁瀏覽才需要)
+                if (screen == SCREEN_WEB && now - lastSkipAt >= 1500) {
+                    lastSkipAt = now
+                    p.tapSkipButton()
                 }
             }
             handler.postDelayed(this, TICK_MS)
         }
     }
+
+    private var lastRectAt = 0L
+    private var rectStable = 0      // 影片位置連續幾次沒變
+    private var lastSkipAt = 0L
+
+    /** 換模式、進出 VR、換網頁後要馬上重新找影片位置 */
+    private fun refreshCropSoon() { rectStable = 0; lastRectAt = 0L }
 
     /** 網頁回報的影片位置(y 向下)→ 渲染用的 [x, y, 寬, 高](y 向上);找不到影片 = 整頁 */
     private fun toCrop(r: FloatArray?): FloatArray {
@@ -1635,6 +1665,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         pendingVr = false
         resetAuto()
+        refreshCropSoon()
         if (!on) { stopWebCursor(); resumeAfterCenter = false }
         if (!on && calibrating) {   // 檢測中離開 VR(不是按完成):當成取消
             calibrating = false
@@ -1789,6 +1820,7 @@ class MainActivity : Activity(), SensorEventListener {
      * (App 裡的 YouTube 網頁播放器轉動範圍受限);其他影片照一般瀏覽器全螢幕
      */
     private fun onWebFullscreen(on: Boolean) {
+        refreshCropSoon()
         val p = presentation ?: return
         // VR 中用紅點點開影片的全螢幕:結束網頁操作,回到看影片
         if (on && vrMode && webCursor) {
@@ -2130,7 +2162,8 @@ class MainActivity : Activity(), SensorEventListener {
     /** VR 中定時檢查影片是否播完(停在最後):跳出重播 / 回到網頁 / 離開 VR */
     private fun checkVideoEnd() {
         val now = SystemClock.uptimeMillis()
-        if (now - lastEndPoll < 700) return
+        // 全螢幕看影片時 2 秒查一次就夠(網頁快播完時 endGuard 自己會先停在最後)
+        if (now - lastEndPoll < (if (presentation?.isFullscreen == true) 2000 else 700)) return
         lastEndPoll = now
         if (screen != SCREEN_WEB && screen != SCREEN_VIDEO) return
         if (renderer.mode == VrRenderer.MODE_YT || webCursor) return
@@ -2210,6 +2243,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun stopWebCursor() {
         if (!webCursor) return
         webCursor = false
+        refreshCropSoon()
         renderer.panX = 0f
         applySettings()   // 回到這個模式原本的畫面大小
         renderer.showCursor = menuOpen
@@ -2576,6 +2610,9 @@ class MainActivity : Activity(), SensorEventListener {
         val now = SystemClock.uptimeMillis()
         if (on && m == VrRenderer.MODE_SBS && !renderer.isCurved()) {
             if (now - lastDepthAt > 1000) { lastDepthAt = now; renderer.depthRequest = true }
+        } else if (on && m == VrRenderer.MODE_VR180 && !webCursor) {
+            // VR180:兩眼畫面對不齊的影片自動對齊(2 秒分析一次,慢慢轉過去)
+            if (now - lastDepthAt > 2000) { lastDepthAt = now; renderer.depthRequest = true }
         } else autoIpdTarget = 0f
         var changed = false
         val z = renderer.autoZoom
