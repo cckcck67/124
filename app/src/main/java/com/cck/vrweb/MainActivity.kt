@@ -79,6 +79,7 @@ class MainActivity : Activity(), SensorEventListener {
         const val REQ_YOUTUBE = 12
         const val WEB_YAW_RANGE = 0.9f     // VR 網頁紅點:左右轉頭約 ±26 度走完整個寬
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
+        const val WEB_BAR_HOLD_MS = 1500L  // VR 網頁:網頁在最上面時紅點停在上緣多久叫出工具列
         const val WEB_EDGE = 0.05f         //             紅點貼到最邊緣這一小段才捲動 / 縮放
         val KNOCK_LEVELS = floatArrayOf(2.5f, 4f, 6f)        // 拍盒子靈敏度:高 / 中 / 低(加速度門檻 m/s²)
         val KNOCK_NAMES = arrayOf("高(輕拍就有反應)", "中", "低(要拍用力一點)")
@@ -1596,6 +1597,7 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                 }
                 if (vrMode && !calibrating) autoAdjust(p)
+                if (vrMode && webCursor && !menuOpen) p.scrollTop { y -> lastScrollY = y }   // 工具列:要知道網頁是否在最上面
                 val now = SystemClock.uptimeMillis()
                 // 影片位置穩定(連續 3 次沒變)後改成約 2 秒查一次,減少打擾網頁播放(會造成每隔幾秒頓一下)
                 val rectEvery = if (rectStable >= 3) RECT_SLOW_MS else 0L
@@ -2097,7 +2099,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (renderer.mode == VrRenderer.MODE_YT && !menuOpen) youtubeLook(az, down)
 
         // ---- 影片播完的選單:不用低頭,紅點跟著頭在選單上移動 ----
-        if (menuOpen && menu.endPage) {
+        if (menuOpen && menu.knockPage) {
             var eYaw = az - menuAz
             if (eYaw > PI) eYaw -= (2 * PI).toFloat()
             if (eYaw < -PI) eYaw += (2 * PI).toFloat()
@@ -2241,6 +2243,23 @@ class MainActivity : Activity(), SensorEventListener {
         }, 1000)
     }
 
+    /** VR 網頁工具列:和播完選單一樣,紅點跟著頭在面板上移動,拍盒子兩下點選 */
+    private fun openWebBar() {
+        webBarArmed = false
+        topHoldSince = 0L
+        setMenu(true)
+        menu.webBar = true
+        endDown = sensorDown
+        menuAz = lastAz
+        renderer.cursorX = 0.5f
+        renderer.cursorY = (VrMenu.Y0 + VrMenu.Y1) / 2f
+        redrawPanel(force = true)
+        showMessage("工具列", "看著按鈕,拍盒子兩下", 2000)
+    }
+
+    private var topHoldSince = 0L      // 網頁在最上面、紅點停在上緣從什麼時候開始
+    private var webBarArmed = true     // 工具列收起後,紅點要先離開上緣才能再叫出
+
     private fun stopWebCursor() {
         if (!webCursor) return
         webCursor = false
@@ -2276,6 +2295,12 @@ class MainActivity : Activity(), SensorEventListener {
         val cx = renderer.cursorX
         val cy = renderer.cursorY
         val edge = cy < WEB_EDGE || cy > 1f - WEB_EDGE || (webZoom > 1.01f && (cx < WEB_EDGE || cx > 1f - WEB_EDGE))
+        // 網頁已經在最上面,紅點還停在上緣 1.5 秒 = 叫出工具列(我的最愛、重新整理、上一頁、離開VR)
+        if (cy > 0.2f) webBarArmed = true
+        if (cy < WEB_EDGE && lastScrollY <= 2f && webBarArmed) {
+            if (topHoldSince == 0L) topHoldSince = now
+            else if (now - topHoldSince > WEB_BAR_HOLD_MS) { openWebBar(); return }
+        } else topHoldSince = 0L
         if (!edge) edgeSince = 0L
         else if (edgeSince == 0L) edgeSince = now
         if (edge && now - edgeSince > 350 && now - lastScrollAt > 50) {
@@ -2414,6 +2439,8 @@ class MainActivity : Activity(), SensorEventListener {
         menu.popup = VrMenu.NONE
         menu.settingsPage = false
         menu.endPage = false
+        menu.webBar = false
+        menu.favPage = false
         menu.dwell = 0f
         dwellDone = false
         redraw()
@@ -2445,7 +2472,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val need = if (t == VrMenu.BAR) DWELL_BAR_MS else DWELL_MS
         // 播完選單:只用拍盒子兩下點選(看著不會自動按下)
-        menu.dwell = if (t == VrMenu.NONE || dwellDone || menu.endPage) 0f
+        menu.dwell = if (t == VrMenu.NONE || dwellDone || menu.knockPage) 0f
         else ((now - hoverStart).toFloat() / need).coerceIn(0f, 1f)
 
         if (t != VrMenu.NONE && !dwellDone && menu.dwell >= 1f) {
@@ -2468,7 +2495,42 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun activate(target: Int) {
         val p = presentation ?: return
+        if (menu.favPage && target >= VrMenu.FAV) {   // 我的最愛:打開這個網頁
+            val b = loadBookmarks().getOrNull(menu.favStart + target - VrMenu.FAV)
+            setMenu(false)
+            if (b != null) {
+                openUrl(b.url)
+                showMessage("開啟", b.title.ifBlank { "我的最愛" }, 2000)
+            }
+            return
+        }
         when (target) {
+            // VR 網頁工具列
+            VrMenu.BTN_BAR_FAV -> {
+                menu.webBar = false
+                menu.favPage = true
+                menu.favNames = loadBookmarks().map { it.title.ifBlank { it.url } }
+                menu.favStart = 0
+                menu.hover = VrMenu.NONE
+            }
+            VrMenu.BTN_FAV_MORE -> {
+                menu.favStart = if (menu.favStart + VrMenu.FAV_PER_PAGE >= menu.favNames.size) 0
+                                else menu.favStart + VrMenu.FAV_PER_PAGE
+                menu.hover = VrMenu.NONE
+            }
+            VrMenu.BTN_FAV_RETURN -> {
+                menu.favPage = false
+                menu.webBar = true
+                menu.hover = VrMenu.NONE
+            }
+            VrMenu.BTN_BAR_RELOAD -> { setMenu(false); p.reload(); return }
+            VrMenu.BTN_BAR_BACK -> {
+                setMenu(false)
+                if (!p.handleBack()) showMessage("沒有上一頁", "", 1500)
+                return
+            }
+            VrMenu.BTN_BAR_EXIT -> { setMenu(false); setVr(false); return }
+            VrMenu.BTN_BAR_CLOSE -> { setMenu(false); return }
             VrMenu.BAR -> {
                 p.seekTo(menu.hoverFrac)
                 menu.current = menu.hoverFrac * menu.duration

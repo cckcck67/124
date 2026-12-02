@@ -71,6 +71,16 @@ class VrMenu {
         const val BTN_END_WEB = 22       //           回到網頁(VR 中用紅點操作網頁)
         const val BTN_END_EXIT = 23      //           離開 VR
         const val BTN_WEB = 24           // 影片:停止播放,進入 VR 網頁操作(紅點)
+        // VR 網頁工具列(網頁在最上面時,紅點停在上緣叫出;拍盒子兩下點選)
+        const val BTN_BAR_FAV = 25       // 我的最愛
+        const val BTN_BAR_RELOAD = 26    // 重新整理
+        const val BTN_BAR_BACK = 27      // 上一頁
+        const val BTN_BAR_EXIT = 28      // 離開 VR
+        const val BTN_BAR_CLOSE = 29     // 收起工具列
+        const val BTN_FAV_MORE = 30      // 我的最愛:下一組
+        const val BTN_FAV_RETURN = 31    // 我的最愛:回到工具列
+        const val FAV = 400              // 我的最愛第 i 個(這一組內)= FAV + i
+        const val FAV_PER_PAGE = 10      // 一組 10 個 + 「更多」+「返回」= 3 排 × 4 格
         private val LABELS = arrayOf("坐姿", "音量－", "音量＋", "快進10秒", "模式", "置中", "設定",
             "暫停", "重飛", "換角度", "降落", "飛快－", "飛快＋", "飛低", "飛高",
             "前進", "迴轉", "自動走", "走快－", "走快＋", "回降落點",
@@ -134,6 +144,13 @@ class VrMenu {
     var flyLanded = false
     var walking = false        // 街景自動散步中
     var endPage = false        // 影片播完的選單(重播 / 回到網頁 / 離開 VR)
+    var webBar = false         // VR 網頁工具列
+    var favPage = false        // VR 網頁:我的最愛清單
+    var favNames: List<String> = emptyList()   // 全部我的最愛的名稱
+    var favStart = 0           // 這一組從第幾個開始
+    /** 只用拍盒子兩下點選、紅點跟著頭直接在面板上移動的頁面 */
+    val knockPage get() = endPage || webBar || favPage
+    fun favCount() = (favNames.size - favStart).coerceIn(0, FAV_PER_PAGE)
     var settingRows: List<Pair<String, String>> = emptyList()   // 設定頁每項的 (名稱, 數值)
 
     private val hp = HudPainter()
@@ -180,6 +197,22 @@ class VrMenu {
         if (endPage) {   // 影片播完:三個大按鈕各佔三分之一
             val i = ((px - ROW_L) / ((ROW_R - ROW_L) / 3f)).toInt()
             return when (i) { 0 -> BTN_END_REPLAY; 1 -> BTN_END_WEB; 2 -> BTN_END_EXIT; else -> NONE }
+        }
+        if (webBar) {   // 工具列:五個大按鈕
+            val i = ((px - ROW_L) / ((ROW_R - ROW_L) / BAR_IDS.size)).toInt()
+            return if (i in BAR_IDS.indices) BAR_IDS[i] else NONE
+        }
+        if (favPage) {  // 我的最愛:3 排 × 4 格
+            val col = ((px - ROW_L) / ((ROW_R - ROW_L) / 4f)).toInt().coerceIn(0, 3)
+            val row = ((py - 20f) / ((H - 40f) / 3f)).toInt()
+            if (row !in 0..2) return NONE
+            val i = row * 4 + col
+            return when {
+                i == 11 -> BTN_FAV_RETURN
+                i == 10 -> if (favNames.size > FAV_PER_PAGE) BTN_FAV_MORE else NONE
+                i < favCount() -> FAV + i
+                else -> NONE
+            }
         }
         if (settingsPage) return hitSettings(px, py)
         if (py < START_END || py >= BTN_END) return NONE
@@ -299,6 +332,45 @@ class VrMenu {
         }
     }
 
+    private val BAR_IDS = intArrayOf(BTN_BAR_FAV, BTN_BAR_RELOAD, BTN_BAR_BACK, BTN_BAR_EXIT, BTN_BAR_CLOSE)
+
+    /** VR 網頁工具列:我的最愛 / 重新整理 / 上一頁 / 離開VR / 收起 */
+    private fun drawWebBar(c: Canvas) {
+        val icons = arrayOf("star", "replay", "back", "exit", null)
+        val names = arrayOf("我的最愛", "重新整理", "上一頁", "離開VR", "收起")
+        val w = (ROW_R - ROW_L) / BAR_IDS.size
+        for (i in BAR_IDS.indices) {
+            val l = ROW_L + i * w + 10
+            val r = ROW_L + (i + 1) * w - 10
+            drawButton(c, l, 40f, r, H - 40f, hover == BAR_IDS[i], 0f, "")
+            val cx = (l + r) / 2
+            val icon = icons[i]
+            if (icon != null) hp.icon(c, icon, cx, H / 2f - 40f, 110f, weight = 4f)
+            else hp.glowText(c, "▲", cx, H / 2f - 10f, 80f, maxW = r - l - 20)
+            hp.glowText(c, names[i], cx, H - 72f, 40f, maxW = r - l - 16)
+        }
+    }
+
+    /** 我的最愛:一組 10 個,第 11 格「更多」、第 12 格「返回」 */
+    private fun drawFavorites(c: Canvas) {
+        val cw = (ROW_R - ROW_L) / 4f
+        val rh = (H - 40f) / 3f
+        for (i in 0 until 12) {
+            val l = ROW_L + (i % 4) * cw + 8
+            val t = 20f + (i / 4) * rh + 6
+            val r = l + cw - 16
+            val b = t + rh - 12
+            val (id, label) = when {
+                i == 11 -> BTN_FAV_RETURN to "返回"
+                i == 10 -> if (favNames.size > FAV_PER_PAGE) BTN_FAV_MORE to "更多 ▶" else continue
+                i < favCount() -> (FAV + i) to favNames[favStart + i]
+                else -> continue
+            }
+            drawButton(c, l, t, r, b, hover == id, 0f, label, textSize = 32f)
+        }
+        if (favNames.isEmpty()) hp.glowText(c, "還沒有書籤(離開 VR 後,在網址列的書籤加入)", W / 2f, H / 2f, 36f, maxW = W - 100f)
+    }
+
     private fun drawSettings(c: Canvas) {
         drawTag(c, "CONTROL // SETTINGS")
         val w = cellW()
@@ -326,6 +398,14 @@ class VrMenu {
         hp.panel(c, 10f, 10f, W - 10f, H - 10f, 34f, 3f, notch = true, alpha = 0xE0)
         if (endPage) {
             drawEnd(c)
+            return
+        }
+        if (webBar) {
+            drawWebBar(c)
+            return
+        }
+        if (favPage) {
+            drawFavorites(c)
             return
         }
         if (settingsPage) {
