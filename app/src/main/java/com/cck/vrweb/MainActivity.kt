@@ -298,7 +298,8 @@ class MainActivity : Activity(), SensorEventListener {
             addView(topBar, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
             addView(barButton, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(10); rightMargin = dp(10)
+                // 往中間讓出一格:網頁右上角常有「X」(關閉)按鈕,不要擋住
+                topMargin = dp(10); rightMargin = dp(72)
             })
             addView(overlayHost, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

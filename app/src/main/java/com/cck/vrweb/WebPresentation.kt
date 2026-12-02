@@ -315,9 +315,15 @@ class WebPresentation(
      * App 收起全螢幕後網站沒有還原版面 → VR 裡只看到攤平的影片,回不到網頁)
      */
     fun videoCoversPage(cb: (Boolean) -> Unit) {
-        js("(function(){$FIND_VIDEO if(!v)return false;var W=window.innerWidth,H=window.innerHeight;" +
-            "if(!W||!H)return false;var r=v.getBoundingClientRect();" +
-            "return r.left<=W*0.03&&r.top<=H*0.05&&r.right>=W*0.97&&r.bottom>=H*0.95;})()") { cb(it == "true") }
+        // 網站的 VR 播放器常把畫面畫在 canvas(或嵌入的播放器框架)上,不一定是 <video>:
+        // 網頁還在全螢幕狀態,或有看得到的影片 / canvas / 框架幾乎蓋滿整頁 = 版面沒還原
+        js("(function(){var d=document,W=window.innerWidth,H=window.innerHeight;if(!W||!H)return false;" +
+            "if(d.fullscreenElement||d.webkitFullscreenElement)return true;" +
+            "var l=d.querySelectorAll('video,canvas,iframe');for(var i=0;i<l.length;i++){" +
+            "var r=l[i].getBoundingClientRect(),s=getComputedStyle(l[i]);" +
+            "if(s.visibility==='hidden'||s.display==='none'||s.opacity==='0')continue;" +
+            "if(r.left<=W*0.05&&r.top<=H*0.08&&r.right>=W*0.95&&r.bottom>=H*0.92)return true;}" +
+            "return false;})()") { cb(it == "true") }
     }
 
     /** 請網站還原版面:再請網頁離開全螢幕,並送出真的 Esc 鍵(很多播放器按 Esc 會離開自己的全螢幕) */
