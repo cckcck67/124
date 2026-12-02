@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -134,6 +135,7 @@ class WebPresentation(
     }
 
     private var resumeSec = -1.0   // 重新載入後要跳回的播放位置(切換畫質用)
+    private var resumePlay = true  // 跳回後是否繼續播(回到網頁時重新載入 = 停在那裡)
 
     private lateinit var root: FrameLayout
     lateinit var webView: WebView
@@ -219,10 +221,10 @@ class WebPresentation(
                 view.evaluateJavascript(ALLOW_ZOOM, null)
                 // 切換畫質後重新載入:等影片出現,跳回原本的位置繼續播
                 if (resumeSec >= 0) {
-                    view.evaluateJavascript("(function(t){var n=0,h=setInterval(function(){n++;" +
+                    view.evaluateJavascript("(function(t,p){var n=0,h=setInterval(function(){n++;" +
                         "var v=document.querySelector('video');" +
-                        "if(v&&v.readyState>0){if(t>1)v.currentTime=t;if(v.play)v.play();clearInterval(h);}" +
-                        "else if(n>40)clearInterval(h);},500);})($resumeSec)", null)
+                        "if(v&&v.readyState>0){if(t>1)v.currentTime=t;if(p&&v.play)v.play();clearInterval(h);}" +
+                        "else if(n>40)clearInterval(h);},500);})($resumeSec,$resumePlay)", null)
                     resumeSec = -1.0
                 }
             }
@@ -262,9 +264,30 @@ class WebPresentation(
     }
 
     /** 載入網址,載入完成後跳到指定秒數繼續播放 */
-    fun loadUrl(url: String, resumeAt: Double) {
+    fun loadUrl(url: String, resumeAt: Double, play: Boolean = true) {
         resumeSec = resumeAt
+        resumePlay = play
         loadUrl(url)
+    }
+
+    /**
+     * 影片是否還蓋滿整頁(網站自己的播放器在全螢幕時把影片撐滿,
+     * App 收起全螢幕後網站沒有還原版面 → VR 裡只看到攤平的影片,回不到網頁)
+     */
+    fun videoCoversPage(cb: (Boolean) -> Unit) {
+        js("(function(){$FIND_VIDEO if(!v)return false;var W=window.innerWidth,H=window.innerHeight;" +
+            "if(!W||!H)return false;var r=v.getBoundingClientRect();" +
+            "return r.left<=W*0.03&&r.top<=H*0.05&&r.right>=W*0.97&&r.bottom>=H*0.95;})()") { cb(it == "true") }
+    }
+
+    /** 請網站還原版面:再請網頁離開全螢幕,並送出真的 Esc 鍵(很多播放器按 Esc 會離開自己的全螢幕) */
+    fun nudgeExitFullscreen() {
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript("(function(){var d=document;try{if(d.fullscreenElement&&d.exitFullscreen)d.exitFullscreen();" +
+            "else if(d.webkitFullscreenElement&&d.webkitExitFullscreen)d.webkitExitFullscreen();}catch(e){}})()", null)
+        val t = SystemClock.uptimeMillis()
+        webView.dispatchKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE, 0))
+        webView.dispatchKeyEvent(KeyEvent(t, t + 50, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0))
     }
 
     fun loadUrl(url: String) {

@@ -2181,6 +2181,32 @@ class MainActivity : Activity(), SensorEventListener {
         redraw()
     }
 
+    /**
+     * 回到網頁後,影片還蓋滿整頁(網站沒有還原自己的全螢幕版面):
+     * 1 秒後檢查 → 再請網站離開全螢幕 + 按 Esc → 再 1.2 秒還是一樣就重新載入網頁,停在剛才的秒數
+     */
+    private fun restoreWebLayout(p: WebPresentation) {
+        handler.postDelayed({
+            if (!webCursor || presentation !== p) return@postDelayed
+            p.videoCoversPage { stuck ->
+                if (!stuck || !webCursor) return@videoCoversPage
+                p.nudgeExitFullscreen()
+                handler.postDelayed({
+                    if (!webCursor || presentation !== p) return@postDelayed
+                    p.videoCoversPage { still ->
+                        if (!still || !webCursor) return@videoCoversPage
+                        val url = p.currentUrl ?: return@videoCoversPage
+                        p.videoStatus { st ->
+                            if (!webCursor) return@videoStatus
+                            p.loadUrl(url, st?.current ?: 0.0, play = false)
+                            showMessage("重新整理網頁", "影片停在剛才的地方", 2500)
+                        }
+                    }
+                }, 1200)
+            }
+        }, 1000)
+    }
+
     private fun stopWebCursor() {
         if (!webCursor) return
         webCursor = false
@@ -2436,6 +2462,7 @@ class MainActivity : Activity(), SensorEventListener {
                 p.pauseAll()
                 if (renderer.mode != VrRenderer.MODE_2D) setMode(VrRenderer.MODE_2D)
                 startWebCursor()
+                restoreWebLayout(p)
                 return
             }
             VrMenu.BTN_END_EXIT -> {
