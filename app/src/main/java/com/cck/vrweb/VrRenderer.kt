@@ -37,9 +37,12 @@ class VrRenderer(
         const val MODE_TB360 = 3     // 上下3D 全景影片(上半給左眼,每半是 360 度攤平圖)
         const val MODE_YT = 4        // 環顧:網頁(YouTube VR 影片、空中遊覽)依頭的方向轉好單眼畫面,兩眼看同一張
         const val MODE_CURVE = 5     // 2D曲面:2D 影片貼在圍著自己的弧形巨幕上
+        const val MODE_FISHEYE = 6   // 左右3D 魚眼影片(每隻眼一個圓形畫面,180~220 度)
 
         /** 需要依頭部方向顯示的球面模式 */
-        fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360
+        fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360 || m == MODE_FISHEYE
+        /** 左右兩個半球(VR180、魚眼):左右切開、可以自動對齊 */
+        fun isHalfSphere(m: Int) = m == MODE_VR180 || m == MODE_FISHEYE
 
         const val HUD = 256          // 倒數數字點陣圖大小
         const val COMP_W = 600            // 陪看圖片(上面 800 是人物,下面 200 是字幕)
@@ -129,11 +132,27 @@ class VrRenderer(
             uniform vec4 uSrc;
             uniform float uLon;
             uniform float uYaw;
+            uniform float uFish;   // > 0 = 魚眼(值 = 半個視角,弧度);0 = 攤平的經緯度格式
             varying vec2 vUv;
             void main() {
                 vec2 c = vUv * 2.0 - 1.0;
                 c *= 1.0 + uK * dot(c, c) * 0.25;
                 vec3 d = uHead * vec3(c.x * uTan.x, c.y * uTan.y, 1.0);
+                if (uFish > 0.0) {
+                    // 等距魚眼:離正前方的角度 = 離圓心的距離
+                    vec3 n = normalize(d);
+                    float th = acos(clamp(n.z, -1.0, 1.0));
+                    float r = th / uFish * 0.5;
+                    if (r > 0.5) {
+                        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                        return;
+                    }
+                    float l = length(n.xy);
+                    vec2 dir = l > 0.00001 ? n.xy / l : vec2(0.0);
+                    vec2 fuv = vec2(0.5 + uYaw, 0.5) + dir * r;
+                    gl_FragColor = SAMPLE(fuv * uSrc.xy + uSrc.zw);
+                    return;
+                }
                 float lon = atan(d.x, d.z);
                 float lat = atan(d.y, length(d.xz));
                 vec2 uv = vec2(lon * uLon + 0.5 + uYaw, lat / 3.14159265 + 0.5);
@@ -268,6 +287,7 @@ class VrRenderer(
     /** 目前是曲面巨幕:畫面固定在空間中,需要頭部方向 */
     fun isCurved() = curve > 0.5f && (mode == MODE_CURVE || mode == MODE_SBS)
     @Volatile var lift = 0.05f      // 畫面往上移(佔高度比例),VR 盒子下緣較看不到
+    @Volatile var viewAngle = 0f    // VR180 / 魚眼影片的視角(度;網站有寫就用網站的,例如 190、200);0 = 不知道
     @Volatile var fovDeg = 90f      // VR180 單眼水平視野(配合 VR 盒子鏡片)
     // 兩眼畫面中間的黑色空隙(佔整個寬度比例),避免看到另一眼畫面的雙影(每個模式各自設定)
     @Volatile var gap = 0.1f
@@ -345,6 +365,7 @@ class VrRenderer(
         val uTan = GLES20.glGetUniformLocation(id, "uTan")
         val uLon = GLES20.glGetUniformLocation(id, "uLon")
         val uYaw = GLES20.glGetUniformLocation(id, "uYaw")
+        val uFish = GLES20.glGetUniformLocation(id, "uFish")
         val uArc = GLES20.glGetUniformLocation(id, "uArc")
         val uH = GLES20.glGetUniformLocation(id, "uH")
         val uLift = GLES20.glGetUniformLocation(id, "uLift")
@@ -699,7 +720,7 @@ class VrRenderer(
         val halfGap = (gap * viewW / 2f).toInt().coerceIn(0, eyeW / 2)
         // 平面 2D 模式看整頁;其他模式只取網頁中的影片區域
         val c = toTexture(if (m == MODE_2D) floatArrayOf(0f, 0f, 1f, 1f) else crop)
-        if (depthRequest && (m == MODE_SBS || m == MODE_VR180) && !calib) {
+        if (depthRequest && (m == MODE_SBS || isHalfSphere(m)) && !calib) {
             depthRequest = false
             analyzeDepth(c, m)
         }
@@ -743,7 +764,7 @@ class VrRenderer(
 
             // 這隻眼睛取來源的哪一塊(左右3D 取左 / 右半,上下3D 取上 / 下半)
             var sx = c[2]; var sy = c[3]; var ox = c[0]; var oy = c[1]
-            if (m == MODE_SBS || m == MODE_VR180) {
+            if (m == MODE_SBS || isHalfSphere(m)) {
                 sx *= 0.5f
                 if (eye == 1) ox += sx
             } else if (m == MODE_TB360) {
@@ -753,10 +774,14 @@ class VrRenderer(
 
             if (isSphere(m)) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
-                val lon = if (m == MODE_TB360) 0.5 / Math.PI else 1.0 / Math.PI
-                // VR180 依影片自動對齊:左眼往左、右眼往右各轉一半,讓遠方景物左右重合
-                val yaw = if (m == MODE_VR180) side * autoIpd * 0.5f else 0f
-                drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat(), yaw)
+                // 不知道視角時:VR180 = 180 度,魚眼最常見的是 190 度
+                val deg = if (viewAngle > 0f) viewAngle else if (m == MODE_FISHEYE) 190f else 180f
+                val ang = Math.toRadians(deg.coerceIn(90f, 270f).toDouble())
+                val lon = if (m == MODE_TB360) 0.5 / Math.PI else 1.0 / ang
+                // VR180 / 魚眼依影片自動對齊:左眼往左、右眼往右各轉一半,讓遠方景物左右重合
+                val yaw = if (isHalfSphere(m)) side * autoIpd * 0.5f else 0f
+                val fish = if (m == MODE_FISHEYE) (ang / 2).toFloat() else 0f
+                drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat(), yaw, fish)
             } else if (isCurved()) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
                 drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH, side)
@@ -801,7 +826,7 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawSphere(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, lonScale: Float, yaw: Float) {
+    private fun drawSphere(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, lonScale: Float, yaw: Float, fish: Float) {
         val p = sphereProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
@@ -813,6 +838,7 @@ class VrRenderer(
         GLES20.glUniform4f(p.uSrc, sx, sy, ox, oy)
         GLES20.glUniform1f(p.uLon, lonScale)
         GLES20.glUniform1f(p.uYaw, yaw)
+        GLES20.glUniform1f(p.uFish, fish)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -930,7 +956,7 @@ class VrRenderer(
             if (!ok) { onDepth(Float.NaN); return }
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, depthFbo)
-        if (m == MODE_VR180) {
+        if (isHalfSphere(m)) {
             val sx = c[2] * 0.5f
             for (eye in 0..1) {
                 GLES20.glViewport(eye * DEPTH_W / 2, 0, DEPTH_W / 2, DEPTH_H)
@@ -945,7 +971,7 @@ class VrRenderer(
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         val d = StereoDepth.farDisparity(depthBuf, DEPTH_W, DEPTH_H)
         if (d.isNaN()) { onDepth(Float.NaN); return }
-        if (m == MODE_VR180) {
+        if (isHalfSphere(m)) {
             // 量的範圍是單眼的中間一半寬 → 換成整個單眼寬度的比例;最多修正約 ±5 度
             onDepth((d * 0.5f).coerceIn(-0.03f, 0.03f))
             return
@@ -972,6 +998,7 @@ class VrRenderer(
         GLES20.glUniform4f(p.uSrc, 0.5f, -1f, 0f, 1f)
         GLES20.glUniform1f(p.uLon, (1.0 / Math.PI).toFloat())
         GLES20.glUniform1f(p.uYaw, 0f)
+        GLES20.glUniform1f(p.uFish, 0f)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

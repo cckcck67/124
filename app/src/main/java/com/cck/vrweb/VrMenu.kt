@@ -101,9 +101,9 @@ class VrMenu {
             BTN_WALK_SLOWER, BTN_WALK_FASTER, BTN_WALK_HOME, BTN_FLY_LAND, BTN_RECENTER, BTN_SETTINGS)
 
         // 順序對應 VrRenderer.MODE_*
-        val MODE_NAMES = arrayOf("2D", "左右3D", "VR180", "上下VR", "環顧", "電影院")
+        val MODE_NAMES = arrayOf("2D", "左右3D", "VR180", "上下VR", "環顧", "電影院", "魚眼")
         // 「模式」選單裡的排列順序(電影院排在 2D 後面)
-        val MODE_ORDER = intArrayOf(0, 5, 1, 2, 3, 4)
+        val MODE_ORDER = intArrayOf(0, 5, 1, 2, 6, 3, 4)
 
         // 設定頁:兩欄(項目多時三欄),每格 = 名稱與數值、−、+
         private const val SET_TOP = 80f
@@ -263,6 +263,7 @@ class VrMenu {
 
     private fun modeIcon(m: Int) = when (m) {
         VrRenderer.MODE_CURVE -> "cinema"
+        VrRenderer.MODE_FISHEYE -> "m180"
         1 -> "m3d"
         2 -> "m180"
         3 -> "mtb"

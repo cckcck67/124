@@ -84,6 +84,14 @@
 - 每 2 秒取兩眼半球正中間(左右 90 度、上下 50 度)縮成 160×90 比對,`StereoDepth.farDisparity` 的遠方視差 × 0.5 = 佔單眼寬度,最多 ±0.03;存在 `autoIpd`,畫的時候兩眼各轉一半(`side * autoIpd / 2`)
 - 手動的「左右間距」(`ipd`)仍是移動整個畫面(對準鏡片),和這個分開
 
+**DeoVR**(`DeoVr.kt`,MainActivity `maybeOpenDeoVr`)
+- 網站自己的 WebGL 播放器(assets/sharedCanvas-*.js,用陀螺儀)和 App 衝突 → VR 中在影片網頁(短網址 / `/watch/…`)時,背景讀網頁 HTML(帶 cookie),解析 `media:$R[n]={id:…}` 後第一個 `projectionParams`(format 0 單眼 / 1 上下 / 2 左右;projection 0 攤平 / 1 魚眼 / 2 平面;viewAngle)和 `{height,resolution,width,…,url}` 影片檔(只取網址含 `/<id>_` 的)
+- `DeoVr.pick`:高度 ≤ prefs `deovrMaxH`(預設 1080)且 `MediaCodecList` 解得動的最大的,HEVC 優先;播放頁 = `assets/player.html?deovr=1&v=…`
+- `deovrLeftUrl`:從播放器回到網頁後不要又自動打開;`detectByAspect` 在 DeoVR 播放器時直接用網站的格式(魚眼和 VR180 比例一樣)
+- 雲端開發環境要允許 deovr.com 才看得到網頁(2026-12 已加)
+
+**魚眼模式**(`MODE_FISHEYE = 6`,FS_180 的 `uFish` 分支,等距魚眼):`VrRenderer.viewAngle` = 網站的視角,0 = 不知道(VR180 用 180、魚眼用 190);`isHalfSphere` = VR180 或魚眼(左右切開、自動對齊)
+
 **擋廣告**(`AdBlock.kt`,prefs `adBlock` 預設開,YouTube 不處理)
 - `shouldInterceptRequest` 擋廣告網域(清單在 `AdBlock.HOSTS`,網友回報擋不到時加網域);`shouldOverrideUrlLoading` 擋跳到廣告網站
 - 每個網頁和框架一開始注入 `AdBlock.SCRIPT`:`window.open` 失效、藏浮動小框(影片播放中不掃)、每 1.5 秒找「跳過廣告」按鈕點下;主畫面另由 App 用真的點擊按(`tapSkipButton`)

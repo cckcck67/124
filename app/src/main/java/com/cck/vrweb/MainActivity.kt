@@ -457,6 +457,11 @@ class MainActivity : Activity(), SensorEventListener {
                 prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
                 showSettings()
             })
+            addRow(settingRow("DeoVR 影片畫質(用 App 播放器播):" +
+                    if (prefs.getInt("deovrMaxH", 1080) <= 1080) "1080p(建議,不燙不頓)" else "最高(手機解得動的最大)") {
+                prefs.edit().putInt("deovrMaxH", if (prefs.getInt("deovrMaxH", 1080) <= 1080) 4096 else 1080).apply()
+                showSettings()
+            })
             addRow(settingRow("擋廣告(小窗廣告、彈出視窗、自動按「跳過廣告」):" +
                     if (prefs.getBoolean("adBlock", true)) "開" else "關") {
                 val on = !prefs.getBoolean("adBlock", true)
@@ -1505,7 +1510,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             it.onMapError = { code -> handler.post { showMapError(code) } }
             it.onRendererGone = { url, crashed -> handler.post { onWebCrashed(url, crashed) } }
-            it.onUrlChanged = { url -> refreshCropSoon(); checkYouTubeVr(url) }
+            it.onUrlChanged = { url -> refreshCropSoon(); checkYouTubeVr(url); onDeoVrUrl(url) }
             it.onFullscreen = { on -> onWebFullscreen(on) }
             it.show()
             it.loadUrl(url, resumeAt)
@@ -1723,6 +1728,7 @@ class MainActivity : Activity(), SensorEventListener {
                 if (st != null && (!st.paused || wasPlaying) && vrMode) { presentation?.pauseAll(); resumeAfterCenter = true }
             }
             autoDetectMode()
+            maybeOpenDeoVr(presentation?.currentUrl)
             startRecenterCountdown(ENTER_DELAY_MS)   // 倒數時把手機放進盒子、看正前方
         }
         updateCompanion()
@@ -1873,6 +1879,12 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun detectByAspect(p: WebPresentation) {
+        // DeoVR 影片:網站有寫格式(魚眼和 VR180 比例一樣,不能用比例猜)
+        if (DeoVr.isPlayer(p.currentUrl) && deovrMode >= 0) {
+            if (renderer.mode != deovrMode) setMode(deovrMode)
+            renderer.viewAngle = deovrAngle
+            return
+        }
         p.videoSize { w, h ->
             if (w <= 0 || h <= 0) return@videoSize
             val r = w.toFloat() / h
@@ -2243,6 +2255,56 @@ class MainActivity : Activity(), SensorEventListener {
         }, 1000)
     }
 
+    // ---------------- DeoVR:改用 App 播放器 ----------------
+
+    private var deovrPageUrl: String? = null   // 正在播的 DeoVR 影片原本的網頁
+    private var deovrLeftUrl: String? = null   // 剛從播放器回到的網頁(不要又自動打開)
+    private var deovrMode = -1                 // 網站寫的格式對應的模式
+    private var deovrAngle = 0f
+    private var deovrLoading: String? = null
+
+    private fun onDeoVrUrl(url: String?) {
+        if (!DeoVr.isPlayer(url)) {
+            renderer.viewAngle = 0f
+            if (url != deovrLeftUrl) deovrLeftUrl = null
+        }
+        maybeOpenDeoVr(url)
+    }
+
+    /** VR 中在 DeoVR 的影片網頁:讀出原始影片檔和格式,改用 App 播放器播 */
+    private fun maybeOpenDeoVr(url: String?) {
+        if (!vrMode || screen != SCREEN_WEB || !DeoVr.isVideoPage(url) || url == deovrLeftUrl || url == deovrLoading) return
+        val p = presentation ?: return
+        val ua = p.webView.settings.userAgentString
+        val maxH = prefs.getInt("deovrMaxH", 1080)
+        deovrLoading = url
+        Thread {
+            val info = try { DeoVr.fetch(url!!, ua) } catch (e: Exception) { null }
+            val src = info?.let { DeoVr.pick(it.sources, maxH) }
+            handler.post {
+                deovrLoading = null
+                if (!vrMode || presentation !== p || p.currentUrl != url) return@post
+                if (info == null) return@post   // 不是影片網頁:照常用網站
+                val mode = info.mode
+                when {
+                    src == null -> showMessage("用網站的播放器", "找不到影片檔(可能要會員)", 3000)
+                    mode == null -> showMessage("${info.formatName}影片", "App 還不支援,用網站的播放器", 3500)
+                    else -> {
+                        deovrPageUrl = url
+                        deovrMode = mode
+                        deovrAngle = info.viewAngle.toFloat()
+                        stopWebCursor()
+                        endShown = false
+                        p.loadUrl(DeoVr.playerUrl(src, info.title))
+                        setMode(mode)
+                        renderer.viewAngle = deovrAngle
+                        showMessage("App 播放器 ${src.height}p", info.formatName, 3000)
+                    }
+                }
+            }
+        }.start()
+    }
+
     /** VR 網頁工具列:和播完選單一樣,紅點跟著頭在面板上移動,拍盒子兩下點選 */
     private fun openWebBar() {
         webBarArmed = false
@@ -2555,6 +2617,15 @@ class MainActivity : Activity(), SensorEventListener {
             VrMenu.BTN_WEB, VrMenu.BTN_END_WEB -> {
                 setMenu(false)
                 panelArmed = false
+                // DeoVR 影片(App 播放器):回到原本的 DeoVR 網頁
+                if (DeoVr.isPlayer(p.currentUrl) && deovrPageUrl != null) {
+                    p.pauseAll()
+                    deovrLeftUrl = deovrPageUrl
+                    if (!p.handleBack()) p.loadUrl(deovrPageUrl!!)
+                    setMode(VrRenderer.MODE_2D)
+                    startWebCursor()
+                    return
+                }
                 p.exitFullscreen()
                 p.pauseAll()
                 if (renderer.mode != VrRenderer.MODE_2D) setMode(VrRenderer.MODE_2D)
@@ -2673,7 +2744,7 @@ class MainActivity : Activity(), SensorEventListener {
         val now = SystemClock.uptimeMillis()
         if (on && m == VrRenderer.MODE_SBS && !renderer.isCurved()) {
             if (now - lastDepthAt > 1000) { lastDepthAt = now; renderer.depthRequest = true }
-        } else if (on && m == VrRenderer.MODE_VR180 && !webCursor) {
+        } else if (on && VrRenderer.isHalfSphere(m) && !webCursor) {
             // VR180:兩眼畫面對不齊的影片自動對齊(2 秒分析一次,慢慢轉過去)
             if (now - lastDepthAt > 2000) { lastDepthAt = now; renderer.depthRequest = true }
         } else autoIpdTarget = 0f
