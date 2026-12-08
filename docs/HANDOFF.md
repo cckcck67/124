@@ -11,7 +11,7 @@
 
 ## 2. 版本與發佈流程
 - **1.0 自用完整版**:標籤 `v1.0`,已定版,不再修改
-- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12 暫停時最新 **2.0.146**(之後的版本見 VERSIONS.md 最後一筆)
+- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**(之後的版本見 VERSIONS.md 最後一筆)
 - **只有 `main` 和 `claude/vr-app-generation-vxzej7` 會發佈到 Releases**(build.yml 的 `if:`);其他分支只編譯測試。曾經有別的專案分支(LINE 訂餐機器人)從舊版分出去、push 後發佈成 2.0.127,把手機蓋回舊版
 - 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push(這個分支本身就會發佈,不必開 PR;使用者沒要求不要開 PR)
   → GitHub Actions 編譯、跑啟動測試和 `tools/check_pages.py` → 發佈到 Releases 的 `latest`(VrWebPlayer.apk + version.json)
@@ -143,8 +143,25 @@
 - 小慧:如果使用者覺得設定頁調位置不方便,可做「戴著盒子拍盒子調大小」;語音結尾雜音偶爾還有(已切尾端底噪)
 - 上架 Google Play 前必須處理的事:見 [VERSIONS.md](VERSIONS.md) 最後一段
 
+### 2026-12 這一輪:已做、等使用者實測回報
+- 2.0.148~150 回到網頁卡住 → 自動重新整理(`restoreWebLayout`);使用者回報 2.0.149 還會卡,2.0.150 改成也偵測 canvas / 框架,**尚未回報結果**
+- 2.0.149 播放停頓(查詢變慢)→ 使用者說「有比較少」;VR180 自動對齊 → 「舒服多了」
+- 2.0.149 擋廣告 → 尚未回報(擋不到就把網域加進 `AdBlock.HOSTS`)
+- 2.0.151 VR 網頁工具列 → 尚未回報(1.5 秒是否合適、網頁內區塊捲動的網站會不會誤叫出)
+- 2.0.152 DeoVR 改用 App 播放器 + 魚眼模式 → 尚未回報;測試網址 deovr.com/0skqn4(左右 190 度攤平,VR180)。魚眼數學是等距魚眼,沒有實機驗證過
+- 如果停頓還是有:下一步是 VR 中的「檢測資訊」(App 畫面卡頓、影片掉格、已載入秒數),當時提過、還沒做
+
+### 討論過、還沒決定(使用者說「先詢問」)
+- **用手控制(像 Quest 3 手勢)**:建議 MediaPipe Hands(背面鏡頭,離線)。手 = 紅點、捏一下 = 點選、張開手掌 = 面板、上下揮 = 捲動;拍盒子兩下保留。限制:鏡頭在角落視野窄、單鏡頭沒有深度、手舉久會累、會燙。**建議先做「手勢測試」頁**(看鏡頭能不能透過盒子看到手、速度、溫度)。待使用者確認:盒子前面有沒有鏡頭開口、要不要做測試頁
+- **藍牙遊戲手把**:使用者說可以買(建議支援 Android、有搖桿的)。買了之後可加進 App 操作 / 遊戲
+- **VR 小遊戲**:不能玩現成 WebXR 網頁遊戲(WebView 不支援、會和 App 搶陀螺儀);建議在 App 內做(像空中遊覽一樣放首頁):打氣球(建議先做)、找東西、投籃、翻牌,只用轉頭 + 拍兩下(或手把)
+- **去背(單色背景)影片**:使用者的影片是單色背景(綠、灰等)的 AR 用影片。提案:App 即時色鍵去背(看四個角落自動找背景色、邊緣柔化),人物放在黑底或 360 照片場景,位置大小可調(像小慧)。待確認影片是左右 3D 還是平面。使用者更在意「能不能互動」→ 和手勢控制一起考慮
+- **GitHub 參考**:手勢 MediaPipe、vladmandic/human;3D / 遊戲 three.js、A-Frame、Babylon.js;2D 轉 3D 影片 nagadomi/nunif
+
 ## 8. 開發時的檢查方式
-- 本機沒有完整 Android 編譯環境:用 `kotlinc` + android-all.jar + 少量 androidx.webkit 替身檔檢查 Kotlin 能不能編譯
+- 本機沒有完整 Android 編譯環境:用 Kotlin 編譯器檢查能不能編譯。做法:`/opt/gradle-*/lib/kotlin-compiler-embeddable-*.jar`(Gradle 內附)+ Maven 的 `org.robolectric:android-all:11-robolectric-6757853`(repo.maven.apache.org,repo1 可能 429)+ 少量 androidx.webkit 替身檔(WebViewAssetLoader、WebViewFeature、WebViewCompat、ScriptHandler、WebSettingsCompat),`K2JVMCompiler -no-stdlib -cp android-all.jar:kotlin-stdlib.jar` 編 `app/src/main/java/com/cck/vrweb/*.kt`
+- Kotlin `"""…"""` 字串裡的 `$R` 會被當成變數(Android 有 `R` 類別,編得過但內容錯),要寫 `${'$'}R`
+- 雲端環境的網路:已允許 deovr.com、www.deovr.com(其他網站被擋時要請使用者同意加入)
 - 內建網頁:`python3 tools/check_pages.py`(CI 也會跑)
 - 著色器(GLSL):可以用無頭 Chromium 的 WebGL(SwiftShader)編譯、畫測試圖檢查
 - 真正的效果一定要請使用者在手機上試;改動前後都用繁體中文說明要怎麼測
