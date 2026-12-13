@@ -36,10 +36,11 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
     class Frame(
         val lm: FloatArray,        // 21 × (x, y)
         val aspect: Float,         // 鏡頭畫面寬 / 高
-        val dotX: Float, val dotY: Float,     // 紅點(拇指和食指中間,平滑過)
+        val dotX: Float, val dotY: Float,     // 紅點(拇指尖,平滑過)
         val pickX: Float, val pickY: Float,   // 捏之前的紅點位置
         val pinch: Boolean,        // 正在捏
         val pinchStarted: Boolean, // 這一下剛捏下去
+        val image: Bitmap,         // 這張鏡頭畫面(縮小、轉正;畫真實的手用)
     )
 
     companion object {
@@ -191,7 +192,9 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
         val aspect = bmp.width.toFloat() / bmp.height
         val started = gesture.update(lm, wl, now, aspect)
         val pick = gesture.dotBefore(now)
-        post(Frame(lm, aspect, gesture.dotX, gesture.dotY, pick[0], pick[1], gesture.pinch, started))
+        // 鏡頭畫面複製一份給主執行緒(原本那張下一格會重用)
+        val image = bmp.copy(Bitmap.Config.ARGB_8888, false)
+        post(Frame(lm, aspect, gesture.dotX, gesture.dotY, pick[0], pick[1], gesture.pinch, started, image))
     }
 
     private fun post(f: Frame?) {

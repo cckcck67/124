@@ -124,14 +124,14 @@
 - 結果:鏡頭名稱、每秒偵測、每次毫秒、最近 10 秒看到手的比例、手的大小(越小越遠)、捏 / 張開手掌 / 點中次數、電池溫度起訖、過熱狀態;「複製結果」
 - 電腦上測試:Playwright + `--use-fake-device-for-media-stream`,把 CDN 網址 route 到 `npm pack @mediapipe/tasks-vision@0.10.14` 的檔案(雲端環境擋 jsdelivr,npm 和 storage.googleapis.com 可以);`window.__feedHand(21點)` 可直接送假的手測手勢判斷
 
-**VR180 用手操作**(MainActivity「VR 中用手操作」區塊、`HandTracker`、`HandGesture`,設定 `handVr` 預設開)
-- 使用者選的:**虛擬的發光手**(不是骨架、不是鏡頭影像)、**只用捏點選**(面板照樣低頭叫出;面板沒開時捏不做事)
-- 只在 VR + `MODE_VR180` + 有相機權限時開鏡頭(`tick` 裡 `updateHandTracking`),其他模式 / 離開 VR / onPause 就關
-- 原生 MediaPipe `com.google.mediapipe:tasks-vision:0.10.14`(Google Maven;雲端開發環境連不到 dl.google.com,本機只能用替身類別檢查編譯,真正編譯靠 CI)。模型 `assets/hand_landmarker.task` 由 build.yml 下載(.gitignore),手勢測試頁也改用這個內建模型。CPU 辨識、最多每秒約 20 次;鏡頭 640×480 YUV 縮一半轉 ARGB
-- `abiFilters` = arm64-v8a、armeabi-v7a(原生程式只放手機用的)
-- 紅點:面板打開且 0.3 秒內看過手(`handActive`)→ 紅點跟著手、不跟頭;手在鏡頭中間 `HAND_REACH = 0.6` 的範圍走遍整個面板。捏 = 按捏之前 0.1 秒紅點位置的按鈕(`handClick`,沒對到就用目前 hover);注視停留照舊有效
-- 發光手:`drawHand` 在主執行緒畫 270 高的點陣圖(和網頁同比例),拇指 / 食指中間對準紅點,大小 `HAND_SCALE`;藍色光暈 + 淡藍手(捏住變綠),疊加層著色器整張乘 0.6 半透明(`VrRenderer.updateHand`、材質單元 7)
-- 尚未實機驗證:鏡頭轉向(`sensorOrientation − 螢幕方向`,小米 9 橫式應為 0)、發光手大小、捏的靈敏度
+**VR180 用手操作**(MainActivity「VR 中用手操作」區塊、`HandTracker`、`HandGesture`)
+- 2.0.159 第一版用發光手 + 隨時偵測;使用者實測後改成(2.0.160 起):
+  - **真實的手**:`drawHand` 用手的形狀(手掌多邊形 + 粗手指線,寬 = 手掌長 0.34 倍,BlurMaskFilter 柔化)當遮罩,`SRC_IN` 把鏡頭畫面(`Frame.image`,320×240、已轉正)剪下來;拇指尖對準紅點;大小 `HAND_SCALE = 0.48`(原 0.6 的 0.8 倍);疊加層不再半透明
+  - **紅點 = 拇指尖**(`HandGesture` 的 dot;使用者說中間點會亂跑);手勢測試頁也一樣
+  - **面板按鈕「手開 / 手關」**(`VrMenu.BTN_HAND`,只在 VR180,放在「置中」前面,`refreshHandButton`):按「手開」才開鏡頭持續偵測(面板收起也繼續),按「手關」關;離開 VR / 換模式 / VR 檢測自動關(`menu.handOn` 不存檔)。設定頁的開關已拿掉;沒有相機權限時 VR 中提示去「手勢測試」允許
+- 面板打開且 0.3 秒內看過手(`handActive`)→ 紅點跟著手;手在鏡頭中間 `HAND_REACH = 0.6` 走遍整個面板(面板沒開時對到整個畫面)。捏 = 按捏之前 0.1 秒位置的按鈕(`handClick`);面板沒開時捏不做事
+- 原生 MediaPipe `com.google.mediapipe:tasks-vision:0.10.14`(Google Maven;雲端開發環境連不到 dl.google.com,本機只能用替身類別檢查,真正編譯靠 CI)。模型 `assets/hand_landmarker.task` 由 build.yml 下載(.gitignore),手勢測試頁也用。CPU、最多每秒約 20 次;鏡頭 640×480 YUV 縮一半轉 ARGB;`abiFilters` = arm64-v8a、armeabi-v7a;APK 約 33MB
+- 尚未實機驗證:鏡頭轉向(`sensorOrientation − 螢幕方向`)、真實的手剪得乾不乾淨、亮度
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 

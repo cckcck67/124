@@ -5,7 +5,7 @@ import kotlin.math.sqrt
 /**
  * 手勢判斷(和 assets/handtest.html 同一套規則,手勢測試頁實測過):
  * - 捏 = 拇指尖碰食指「指尖」、食指伸出去、不是握拳、維持 0.1 秒(握拳不會被當成捏)
- * - 紅點 = 拇指尖和食指尖的中間(捏的時候兩指往中間靠,紅點不會跑掉)
+ * - 紅點 = 拇指尖(使用者試過:比拇指和食指中間穩)
  * 距離用 MediaPipe 的真實 3D 座標(公尺),手怎麼轉都一樣;沒有 3D 座標時用畫面座標。
  */
 class HandGesture {
@@ -56,8 +56,8 @@ class HandGesture {
         lm = landmarks
         world = worldLandmarks
         aspect = camAspect
-        val mx = (lm[4 * 2] + lm[8 * 2]) / 2f
-        val my = (lm[4 * 2 + 1] + lm[8 * 2 + 1]) / 2f
+        val mx = lm[4 * 2]
+        val my = lm[4 * 2 + 1]
         if (!hasDot) { dotX = mx; dotY = my; hasDot = true }
         else { dotX += (mx - dotX) * DOT_SMOOTH; dotY += (my - dotY) * DOT_SMOOTH }
         hist.addLast(floatArrayOf(now.toFloat(), dotX, dotY))

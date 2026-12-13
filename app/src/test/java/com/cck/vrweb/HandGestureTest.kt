@@ -85,11 +85,11 @@ class HandGestureTest {
     }
 
     @Test
-    fun dotBetweenThumbAndIndex() {
+    fun dotOnThumbTip() {
         val g = HandGesture(); val t = longArrayOf(1000)
         val lm = hand(pinchCurl, "tip")
         feed(g, lm, 20, t)
-        assertEquals((lm[8] + lm[16]) / 2f, g.dotX, 0.01f)
-        assertEquals((lm[9] + lm[17]) / 2f, g.dotY, 0.01f)
+        assertEquals(lm[8], g.dotX, 0.001f)
+        assertEquals(lm[9], g.dotY, 0.001f)
     }
 }
