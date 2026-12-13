@@ -67,6 +67,11 @@ class MainActivity : Activity(), SensorEventListener {
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
         const val REQ_CAMERA = 8
+        const val REQ_CAMERA_VR = 9
+        // 用手操作:手在鏡頭中間這個比例的範圍內移動,紅點就走遍整個面板(手到鏡頭邊角會辨識不到)
+        const val HAND_REACH = 0.6f
+        const val HAND_SCALE = 0.6f      // 發光手的大小(鏡頭畫面高度 1 = 疊加層高度的幾倍)
+        const val HAND_SHOW_MS = 300L    // 多久沒看到手就回到用頭操作
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
 
         // 目前的功能畫面
@@ -476,6 +481,14 @@ class MainActivity : Activity(), SensorEventListener {
             addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
+            addRow(settingRow("VR180 用手操作(手舉到鏡頭前出現發光手,面板打開時捏一下 = 按按鈕):" +
+                    if (prefs.getBoolean("handVr", true)) "開" else "關") {
+                val on = !prefs.getBoolean("handVr", true)
+                prefs.edit().putBoolean("handVr", on).apply()
+                if (on && checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(android.Manifest.permission.CAMERA), REQ_CAMERA_VR)
+                showSettings()
+            })
             addRow(settingRow("手勢測試(用手機背面鏡頭看手,試用手操作)") { startHandTest() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
@@ -519,8 +532,134 @@ class MainActivity : Activity(), SensorEventListener {
         t.start()
     }
 
+    // ---------------- VR 中用手操作(VR180 模式) ----------------
+    private var handTracker: HandTracker? = null
+    private var handSeenAt = 0L
+    private val handPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+    private val handPath = android.graphics.Path()
+
+    /** 定時檢查:VR180 + 設定開 + 有相機權限 → 開鏡頭找手;其他情況關掉(省電) */
+    private fun updateHandTracking() {
+        val want = vrMode && !calibrating && renderer.mode == VrRenderer.MODE_VR180 && handTest == null &&
+                prefs.getBoolean("handVr", true) &&
+                checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (want && handTracker == null) {
+            handTracker = HandTracker(this) { f -> onHandFrame(f) }.also { it.start() }
+        } else if (!want && handTracker != null) stopHandTracking()
+    }
+
+    private fun stopHandTracking() {
+        handTracker?.stop()
+        handTracker = null
+        handSeenAt = 0L
+        if (renderer.showHand) { renderer.showHand = false; redraw() }
+    }
+
+    /** 最近看得到手:面板的紅點跟著手,不跟著頭 */
+    private fun handActive() = handTracker != null && SystemClock.uptimeMillis() - handSeenAt < HAND_SHOW_MS
+
+    /** 鏡頭畫面座標 → 疊加層座標:手在鏡頭中間 HAND_REACH 範圍內,就走遍 [lo, hi] */
+    private fun handMap(v: Float, lo: Float, hi: Float) =
+        lo + (0.5f + (v - 0.5f) / HAND_REACH).coerceIn(0f, 1f) * (hi - lo)
+
+    /** 主執行緒:每次辨識結果(null = 手不見了) */
+    private fun onHandFrame(f: HandTracker.Frame?) {
+        if (!vrMode || handTracker == null) return
+        if (f == null) {
+            handSeenAt = 0L
+            if (renderer.showHand) { renderer.showHand = false; redraw() }
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        handSeenAt = now
+        // 面板打開時,手的範圍對到面板;沒有面板時對到整個畫面
+        val x0 = if (menuOpen) VrMenu.X0 else 0f
+        val x1 = if (menuOpen) VrMenu.X1 else 1f
+        val y0 = if (menuOpen) VrMenu.Y0 else 0f
+        val y1 = if (menuOpen) VrMenu.Y1 else 1f
+        val cx = handMap(f.dotX, x0, x1)
+        val cy = handMap(f.dotY, y0, y1)
+        if (menuOpen) {
+            renderer.cursorX = cx
+            renderer.cursorY = cy
+            cursorHist.addLast(floatArrayOf(cx, cy, now.toFloat()))
+            while (cursorHist.size > 120) cursorHist.removeFirst()
+            updateMenu(now)
+        }
+        drawHand(f, cx, cy)
+        renderer.showHand = true
+        if (f.pinchStarted && menuOpen) handClick(handMap(f.pickX, x0, x1), handMap(f.pickY, y0, y1))
+        redraw()
+    }
+
+    /** 捏一下 = 按下紅點(捏之前的位置)上的按鈕 */
+    private fun handClick(px: Float, py: Float) {
+        var t = menu.hitTest(px, py)
+        if (t == VrMenu.NONE) t = menu.hover
+        if (t == VrMenu.NONE) return
+        try {
+            @Suppress("DEPRECATION")
+            (getSystemService(VIBRATOR_SERVICE) as android.os.Vibrator)
+                .vibrate(android.os.VibrationEffect.createOneShot(30, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (e: Exception) {}
+        activate(t)
+        dwellDone = true
+        menu.dwell = 0f
+        redrawPanel(force = true)
+    }
+
+    /** 畫發光手(不是骨架):拇指和食指中間對準紅點 (cx, cy),手指是圓頭粗線、手掌填滿;外圈藍色光暈 */
+    private fun drawHand(f: HandTracker.Frame, cx: Float, cy: Float) {
+        val hh = 270
+        val hw = (hh * pageW.toFloat() / pageH.coerceAtLeast(1)).toInt().coerceIn(hh / 2, hh * 3)
+        val s = hh * HAND_SCALE            // 鏡頭畫面高度 1 = 幾個像素
+        val lm = f.lm
+        val mx = (lm[8] + lm[16]) / 2f     // 拇指尖(4)和食指尖(8)的中間
+        val my = (lm[9] + lm[17]) / 2f
+        val px = FloatArray(21); val py = FloatArray(21)
+        for (i in 0 until 21) {
+            px[i] = cx * hw + (lm[i * 2] - mx) * f.aspect * s
+            py[i] = cy * hh + (lm[i * 2 + 1] - my) * s
+        }
+        val palm = kotlin.math.hypot(px[0] - px[9], py[0] - py[9]).coerceAtLeast(4f)
+        val finger = palm * 0.26f
+        val bones = intArrayOf(1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 9, 10, 10, 11, 11, 12, 13, 14, 14, 15, 15, 16, 17, 18, 18, 19, 19, 20)
+        handPath.reset()
+        handPath.moveTo(px[0], py[0])
+        for (i in intArrayOf(1, 2, 5, 9, 13, 17)) handPath.lineTo(px[i], py[i])
+        handPath.close()
+        val p = handPaint
+        renderer.updateHand(hw, hh) { b ->
+            b.eraseColor(android.graphics.Color.TRANSPARENT)
+            val c = android.graphics.Canvas(b)
+            fun shape(width: Float) {
+                p.style = android.graphics.Paint.Style.FILL_AND_STROKE
+                p.strokeWidth = width
+                c.drawPath(handPath, p)
+                p.style = android.graphics.Paint.Style.STROKE
+                for (k in bones.indices step 2) {
+                    val a = bones[k]; val e = bones[k + 1]
+                    c.drawLine(px[a], py[a], px[e], py[e], p)
+                }
+            }
+            // 光暈
+            p.color = Hud.LINE
+            p.maskFilter = android.graphics.BlurMaskFilter(palm * 0.25f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            shape(finger * 1.6f)
+            // 手本身(捏住時變綠)
+            p.maskFilter = null
+            p.color = if (f.pinch) 0xFF7DFFB8.toInt() else 0xFFA8DCFF.toInt()
+            shape(finger)
+        }
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAMERA_VR &&
+            grantResults.firstOrNull() != android.content.pm.PackageManager.PERMISSION_GRANTED) toast("沒有相機權限,不能用手操作")
         if (requestCode == REQ_CAMERA) {
             if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) startHandTest()
             else toast("沒有相機權限,無法做手勢測試")
@@ -1621,6 +1760,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val tick = object : Runnable {
         override fun run() {
             if (!ticking) return
+            updateHandTracking()
             val p = presentation
             if (p != null) {
                 if (screen == SCREEN_FLIGHT) sendFlightConfig()
@@ -2154,7 +2294,7 @@ class MainActivity : Activity(), SensorEventListener {
             val ex = (0.5f + eYaw / MENU_YAW_RANGE * (VrMenu.X1 - VrMenu.X0)).coerceIn(VrMenu.X0, VrMenu.X1)
             val ey = ((VrMenu.Y0 + VrMenu.Y1) / 2f + (down - endDown) / MENU_Y_RANGE * (VrMenu.Y1 - VrMenu.Y0))
                 .coerceIn(VrMenu.Y0, VrMenu.Y1)
-            smoothCursor(ex, ey)
+            if (!handActive()) smoothCursor(ex, ey)   // 看得到手:紅點跟著手(onHandFrame)
             updateMenu(SystemClock.uptimeMillis())
             redraw()
             return@Runnable
@@ -2189,7 +2329,7 @@ class MainActivity : Activity(), SensorEventListener {
         val dir = if (lying) -1f else 1f
         val ty = (VrMenu.START_Y + dir * (tilt - openAt) / MENU_Y_RANGE * (VrMenu.Y1 - VrMenu.Y0))
             .coerceIn(VrMenu.Y0, VrMenu.Y1)
-        smoothCursor(tx, ty)
+        if (!handActive()) smoothCursor(tx, ty)   // 看得到手:紅點跟著手(onHandFrame)
         updateMenu(SystemClock.uptimeMillis())
         redraw()
     }
@@ -3130,6 +3270,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         handTest?.close()   // 離開 App 就關掉鏡頭
+        stopHandTracking()
         if (renderer.showCompanion) companion.stop()
         stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()

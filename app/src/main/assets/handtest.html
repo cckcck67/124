@@ -69,8 +69,8 @@
 const MP_VER = '0.10.14';
 const q = new URLSearchParams(location.search);
 const MP_LIB = q.get('mp') || ('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP_VER);
-const MP_MODEL = q.get('model') ||
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+// 模型:App 內建(編譯時下載);電腦上測試用 ?model= 指定
+const MP_MODEL = q.get('model') || '/assets/hand_landmarker.task';
 const PINCH_ON = 0.30, PINCH_OFF = 0.45;   // 拇指尖到食指尖的距離 ÷ 手掌長度
 const PINCH_HOLD = 100;                     // 兩指靠近要停多久才算捏(毫秒;握拳的過程不算)
 const INDEX_OUT = 1.15;                     // 捏的時候食指要伸出去:指尖到手腕 > 食指根部到手腕 × 這個倍數

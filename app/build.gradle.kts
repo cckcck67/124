@@ -17,6 +17,8 @@ android {
         versionCode = 100 + buildNumber
         // 定版標籤(v1.0 等)編譯時用 -PversionLabel 指定版本名稱
         versionName = (project.findProperty("versionLabel") as String?) ?: "2.0.$buildNumber"
+        // 手部辨識的原生程式只放手機用的兩種(64 / 32 位元 ARM),App 不會太大
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     // 固定簽章:每次編譯出來的 APK 簽章相同,新版可直接安裝覆蓋舊版(不用先解除安裝)
     signingConfigs {
@@ -51,6 +53,8 @@ android {
 dependencies {
     // 網頁不附上 App 名稱標頭(X-Requested-With)
     implementation("androidx.webkit:webkit:1.8.0")
+    // VR 中用手操作:MediaPipe 手部辨識(模型 hand_landmarker.task 由 GitHub Actions 編譯時下載到 assets)
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
     // 只用在啟動測試(不會打包進 App)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")
