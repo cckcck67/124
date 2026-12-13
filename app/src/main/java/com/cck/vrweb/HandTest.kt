@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -22,6 +24,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import kotlin.math.atan
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * 手勢測試(assets/handtest.html):用手機背面鏡頭 + MediaPipe 手部辨識,
@@ -97,6 +102,57 @@ class HandTest(
             val thermal = if (Build.VERSION.SDK_INT >= 29)
                 (act.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus else -1
             return "{\"battery\":$t,\"thermal\":$thermal}"
+        }
+
+        /**
+         * 系統開放給 App 的鏡頭:方向、焦距、視角、能不能縮小到 1 倍以下(= 廣角)、組合鏡頭裡的實體鏡頭;
+         * 另外試 0~9 號裡沒列出來的(有些手機把廣角藏起來,只給指定的 App 用)
+         */
+        @JavascriptInterface
+        fun cameras(): String {
+            val cm = act.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val sb = StringBuilder()
+            fun describe(id: String, c: CameraCharacteristics): String {
+                val facing = when (c.get(CameraCharacteristics.LENS_FACING)) {
+                    CameraCharacteristics.LENS_FACING_BACK -> "背面"
+                    CameraCharacteristics.LENS_FACING_FRONT -> "前面"
+                    else -> "其他"
+                }
+                val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+                val size = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val fov = if (f != null && f > 0 && size != null)
+                    "水平視角 ${Math.toDegrees(2 * atan(size.width / (2.0 * f))).roundToInt()} 度、" +
+                    "對角 ${Math.toDegrees(2 * atan(hypot(size.width.toDouble(), size.height.toDouble()) / (2.0 * f))).roundToInt()} 度"
+                else "視角不明"
+                var s = "鏡頭 $id:$facing,焦距 ${f ?: "?"}mm,$fov"
+                if (Build.VERSION.SDK_INT >= 30) {
+                    c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let {
+                        s += ",縮放 ${it.lower}~${it.upper} 倍" + if (it.lower < 0.99f) "(可以用廣角)" else ""
+                    }
+                }
+                return s
+            }
+            val listed = try { cm.cameraIdList.toList() } catch (e: Exception) { emptyList() }
+            sb.append("系統列出的鏡頭:${listed.joinToString()}\n")
+            for (id in listed) {
+                try {
+                    val c = cm.getCameraCharacteristics(id)
+                    sb.append(describe(id, c)).append('\n')
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        for (pid in c.physicalCameraIds) {
+                            try { sb.append("  └ 實體").append(describe(pid, cm.getCameraCharacteristics(pid))).append('\n') }
+                            catch (e: Exception) { sb.append("  └ 實體鏡頭 $pid:讀不到\n") }
+                        }
+                    }
+                } catch (e: Exception) { sb.append("鏡頭 $id:讀不到(${e.message})\n") }
+            }
+            for (i in 0..9) {
+                val id = i.toString()
+                if (id in listed) continue
+                try { sb.append("沒列出但讀得到:").append(describe(id, cm.getCameraCharacteristics(id))).append('\n') }
+                catch (e: Exception) {}
+            }
+            return sb.toString().trimEnd()
         }
 
         @JavascriptInterface
