@@ -36,16 +36,18 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
     class Frame(
         val lm: FloatArray,        // 21 × (x, y)
         val aspect: Float,         // 鏡頭畫面寬 / 高
-        val dotX: Float, val dotY: Float,     // 紅點(拇指尖,平滑過)
+        val dotX: Float, val dotY: Float,     // 紅點(手掌中心,平滑過)
         val pickX: Float, val pickY: Float,   // 捏之前的紅點位置
         val pinch: Boolean,        // 正在捏
         val pinchStarted: Boolean, // 這一下剛捏下去
-        val image: Bitmap,         // 這張鏡頭畫面(縮小、轉正;畫真實的手用)
+        val fovX: Float, val fovY: Float,     // 鏡頭的水平 / 垂直視角(弧度,已轉正)
+        val capturedAt: Long,      // 這張畫面大約是什麼時候拍的(uptime 毫秒;扣掉頭的轉動要用當時的頭部方向)
     )
 
     companion object {
         const val MODEL = "hand_landmarker.task"
         private const val MIN_INTERVAL_MS = 45L   // 最多每秒約 20 次(省電、不燙)
+        private const val CAPTURE_DELAY_MS = 40L  // 鏡頭拍到 → 這裡拿到畫面,大約慢這麼多
         private const val TAG = "HandTracker"
     }
 
@@ -59,6 +61,8 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
     @Volatile private var running = false
     private val gesture = HandGesture()
     private var sensorOrientation = 90
+    private var fovW = Math.toRadians(68.0).toFloat()   // 鏡頭感光元件長邊 / 短邊方向的視角
+    private var fovH = Math.toRadians(53.0).toFloat()
     private var lastProc = 0L
     private var lastTs = 0L
     private var pixels = IntArray(0)
@@ -122,6 +126,13 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
         } ?: throw IllegalStateException("沒有背面鏡頭")
         val ch = cm.getCameraCharacteristics(id)
         sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val focal = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull()
+        val phys = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        if (focal != null && focal > 0f && phys != null) {
+            // 輸出是 4:3:以感光元件寬為準,高 = 寬 × 3/4
+            fovW = (2 * kotlin.math.atan(phys.width / (2.0 * focal))).toFloat()
+            fovH = (2 * kotlin.math.atan(phys.width * 0.75 / (2.0 * focal))).toFloat()
+        }
         // 選 4:3、最接近 640×480 的大小(之後再縮一半給辨識用)
         val sizes = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
         val size = sizes?.filter { abs(it.width * 3 - it.height * 4) < 8 && it.width <= 1280 }
@@ -166,6 +177,7 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
         val now = SystemClock.uptimeMillis()
         if (now - lastProc < MIN_INTERVAL_MS) return
         lastProc = now
+        val capturedAt = now - CAPTURE_DELAY_MS
         var bmp = toBitmap(img)
         // 轉正:鏡頭感光元件的方向 − 螢幕方向(VR 是橫式,小米 9 通常不用轉)
         @Suppress("DEPRECATION")
@@ -192,9 +204,9 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
         val aspect = bmp.width.toFloat() / bmp.height
         val started = gesture.update(lm, wl, now, aspect)
         val pick = gesture.dotBefore(now)
-        // 鏡頭畫面複製一份給主執行緒(原本那張下一格會重用)
-        val image = bmp.copy(Bitmap.Config.ARGB_8888, false)
-        post(Frame(lm, aspect, gesture.dotX, gesture.dotY, pick[0], pick[1], gesture.pinch, started, image))
+        val turned = rot == 90 || rot == 270
+        post(Frame(lm, aspect, gesture.dotX, gesture.dotY, pick[0], pick[1], gesture.pinch, started,
+            if (turned) fovH else fovW, if (turned) fovW else fovH, capturedAt))
     }
 
     private fun post(f: Frame?) {

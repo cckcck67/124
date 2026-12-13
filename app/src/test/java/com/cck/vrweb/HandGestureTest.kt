@@ -78,6 +78,17 @@ class HandGestureTest {
     }
 
     @Test
+    fun dotStaysWhenClosingHand() {
+        // 手張開 → 握拳:紅點(手掌中心)不應該跟著手指移動
+        val g = HandGesture(); val t = longArrayOf(1000)
+        feed(g, hand(open, "out"), 10, t)
+        val x0 = g.dotX; val y0 = g.dotY
+        feed(g, hand(fistCurl, "mid"), 10, t)
+        assertEquals(x0, g.dotX, 0.001f)
+        assertEquals(y0, g.dotY, 0.001f)
+    }
+
+    @Test
     fun shortTouchIsNotPinch() {
         val g = HandGesture(); val t = longArrayOf(1000)
         feed(g, hand(open, "out"), 5, t)
@@ -85,11 +96,11 @@ class HandGestureTest {
     }
 
     @Test
-    fun dotOnThumbTip() {
+    fun dotOnPalmCenter() {
         val g = HandGesture(); val t = longArrayOf(1000)
         val lm = hand(pinchCurl, "tip")
         feed(g, lm, 20, t)
-        assertEquals(lm[8], g.dotX, 0.001f)
-        assertEquals(lm[9], g.dotY, 0.001f)
+        assertEquals((lm[0] + lm[10] + lm[18] + lm[34]) / 4f, g.dotX, 0.001f)
+        assertEquals((lm[1] + lm[11] + lm[19] + lm[35]) / 4f, g.dotY, 0.001f)
     }
 }

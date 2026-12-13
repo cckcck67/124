@@ -264,9 +264,9 @@ class VrRenderer(
                     vec4 pc = texture2D(uPanel, vec2(p.x, 1.0 - p.y));
                     col = pc + col * (1.0 - pc.a);
                 }
-                // 用手操作:從鏡頭剪下來的真實的手(點陣圖是預乘 alpha,邊緣已柔化)
+                // 用手操作:半透明的發光手(點陣圖是預乘 alpha,整張乘 0.6 = 半透明)
                 if (uShowHand > 0.5 && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-                    vec4 hc = texture2D(uHand, vec2(uv.x, 1.0 - uv.y));
+                    vec4 hc = texture2D(uHand, vec2(uv.x, 1.0 - uv.y)) * 0.6;
                     col = hc + col * (1.0 - hc.a);
                 }
                 vec2 d = uv - uCursor;
@@ -433,7 +433,7 @@ class VrRenderer(
     private var compBitmap: Bitmap? = null
     private var compDirty = false
 
-    // 用手操作:真實的手(主執行緒畫好,下一格上傳);大小和疊加層(網頁畫面範圍)同比例
+    // 用手操作:發光手(主執行緒畫好,下一格上傳);大小和疊加層(網頁畫面範圍)同比例
     @Volatile var showHand = false
     private var handTex = 0
     private var handBitmap: Bitmap? = null

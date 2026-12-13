@@ -67,8 +67,9 @@ class MainActivity : Activity(), SensorEventListener {
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
         const val REQ_CAMERA = 8
-        // 用手操作:手在鏡頭中間這個比例的範圍內移動,紅點就走遍整個面板(手到鏡頭邊角會辨識不到)
-        const val HAND_REACH = 0.6f
+        // 用手操作:手移動「鏡頭視角的這個比例」(約左右 55 度、上下 40 度)紅點就走遍整個面板
+        // (手到鏡頭邊角會辨識不到;使用者說 0.6 太小)
+        const val HAND_REACH = 0.8f
         const val HAND_SCALE = 0.48f     // 手的大小(鏡頭畫面高度 1 = 疊加層高度的幾倍;使用者說 0.6 的 0.8 倍)
         const val HAND_SHOW_MS = 300L    // 多久沒看到手就回到用頭操作
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
@@ -574,43 +575,79 @@ class MainActivity : Activity(), SensorEventListener {
         handTracker?.stop()
         handTracker = null
         handSeenAt = 0L
+        handRefSet = false
         if (renderer.showHand) { renderer.showHand = false; redraw() }
     }
 
     /** 最近看得到手:面板的紅點跟著手,不跟著頭 */
     private fun handActive() = handTracker != null && SystemClock.uptimeMillis() - handSeenAt < HAND_SHOW_MS
 
-    /** 鏡頭畫面座標 → 疊加層座標:手在鏡頭中間 HAND_REACH 範圍內,就走遍 [lo, hi] */
-    private fun handMap(v: Float, lo: Float, hi: Float) =
-        lo + (0.5f + (v - 0.5f) / HAND_REACH).coerceIn(0f, 1f) * (hi - lo)
+    // ---- 扣掉頭的轉動:鏡頭跟著頭轉,手不動、頭轉的時候,鏡頭裡的手也會跑 ----
+    // 手的方向 = 拍照當時頭的方向 + 手在鏡頭裡的角度;紅點只看「手的方向」離參考方向多遠
+    private val headHist = ArrayDeque<FloatArray>()   // [uptime, 左右角度, 低頭角度]
+    private var handRefYaw = 0f
+    private var handRefDown = 0f
+    private var handRefSet = false   // 面板打開 / 手重新出現時,以當時頭的方向為中心
+
+    /** 主執行緒(menuStep):記下最近 1 秒頭的方向 */
+    private fun recordHead(az: Float, down: Float) {
+        if (handTracker == null) { headHist.clear(); return }
+        val now = SystemClock.uptimeMillis()
+        headHist.addLast(floatArrayOf(now.toFloat(), az, down))
+        while (headHist.size > 2 && now - headHist.first()[0] > 1000f) headHist.removeFirst()
+    }
+
+    /** 某個時間點頭的方向(找不到就用現在的) */
+    private fun headAt(t: Long): FloatArray {
+        var best: FloatArray? = null
+        for (h in headHist) { if (h[0] <= t) best = h else break }
+        val b = best ?: headHist.firstOrNull()
+        return if (b != null) floatArrayOf(b[1], b[2]) else floatArrayOf(lastAz, sensorDown)
+    }
 
     /** 主執行緒:每次辨識結果(null = 手不見了) */
     private fun onHandFrame(f: HandTracker.Frame?) {
         if (!vrMode || handTracker == null) return
         if (f == null) {
             handSeenAt = 0L
+            if (!menuOpen) handRefSet = false   // 面板沒開:手下次出現時重新以正前方為中心
             if (renderer.showHand) { renderer.showHand = false; redraw() }
             return
         }
         val now = SystemClock.uptimeMillis()
         handSeenAt = now
-        // 面板打開時,手的範圍對到面板;沒有面板時對到整個畫面
-        val x0 = if (menuOpen) VrMenu.X0 else 0f
-        val x1 = if (menuOpen) VrMenu.X1 else 1f
-        val y0 = if (menuOpen) VrMenu.Y0 else 0f
-        val y1 = if (menuOpen) VrMenu.Y1 else 1f
-        val cx = handMap(f.dotX, x0, x1)
-        val cy = handMap(f.dotY, y0, y1)
+        val head = headAt(f.capturedAt)
+        if (!handRefSet) { handRefYaw = head[0]; handRefDown = head[1]; handRefSet = true }
+        // 手在鏡頭裡的角度(弧度)
+        val ax = kotlin.math.atan((f.dotX - 0.5f) * 2f * kotlin.math.tan(f.fovX / 2f))
+        val ay = kotlin.math.atan((f.dotY - 0.5f) * 2f * kotlin.math.tan(f.fovY / 2f))
+        var dYaw = head[0] + ax - handRefYaw
+        if (dYaw > PI) dYaw -= (2 * PI).toFloat()
+        if (dYaw < -PI) dYaw += (2 * PI).toFloat()
+        val dDown = head[1] + ay - handRefDown
+        // 手移動 HAND_REACH × 鏡頭視角 = 走完面板的寬 / 高(面板沒開時用同樣的比例走整個畫面)
+        val ux = dYaw / (HAND_REACH * f.fovX) * (VrMenu.X1 - VrMenu.X0)
+        val uy = dDown / (HAND_REACH * f.fovY) * (VrMenu.Y1 - VrMenu.Y0)
+        val cx: Float
+        val cy: Float
         if (menuOpen) {
+            cx = ((VrMenu.X0 + VrMenu.X1) / 2f + ux).coerceIn(VrMenu.X0, VrMenu.X1)
+            cy = ((VrMenu.Y0 + VrMenu.Y1) / 2f + uy).coerceIn(VrMenu.Y0, VrMenu.Y1)
             renderer.cursorX = cx
             renderer.cursorY = cy
             cursorHist.addLast(floatArrayOf(cx, cy, now.toFloat()))
             while (cursorHist.size > 120) cursorHist.removeFirst()
             updateMenu(now)
+        } else {
+            cx = (0.5f + ux).coerceIn(0f, 1f)
+            cy = (0.5f + uy).coerceIn(0f, 1f)
         }
         drawHand(f, cx, cy)
         renderer.showHand = true
-        if (f.pinchStarted && menuOpen) handClick(handMap(f.pickX, x0, x1), handMap(f.pickY, y0, y1))
+        if (f.pinchStarted && menuOpen) {
+            val pos = cursorBefore(HandGesture.PICK_BEFORE)
+            handClick(pos[0], pos[1])
+        }
         redraw()
     }
 
@@ -631,57 +668,51 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /**
-     * 畫真實的手:沿著手的形狀(手掌 + 粗手指,邊緣柔化)把鏡頭畫面剪下來;
-     * 拇指尖對準紅點 (cx, cy),大小 HAND_SCALE
+     * 畫發光手(不是骨架;使用者試過真實的手,顏色不對,改回這個):手掌中心對準紅點 (cx, cy),
+     * 手指是圓頭粗線、手掌填滿;外圈藍色光暈,捏住時變綠;著色器再整張乘 0.6 = 半透明
      */
     private fun drawHand(f: HandTracker.Frame, cx: Float, cy: Float) {
         val hh = 270
         val hw = (hh * pageW.toFloat() / pageH.coerceAtLeast(1)).toInt().coerceIn(hh / 2, hh * 3)
         val s = hh * HAND_SCALE            // 鏡頭畫面高度 1 = 幾個像素
         val lm = f.lm
-        val mx = lm[8]                     // 拇指尖(第 4 點)
-        val my = lm[9]
+        val mx = (lm[0] + lm[10] + lm[18] + lm[34]) / 4f   // 手掌中心(和 HandGesture 的紅點一樣)
+        val my = (lm[1] + lm[11] + lm[19] + lm[35]) / 4f
         val px = FloatArray(21); val py = FloatArray(21)
         for (i in 0 until 21) {
             px[i] = cx * hw + (lm[i * 2] - mx) * f.aspect * s
             py[i] = cy * hh + (lm[i * 2 + 1] - my) * s
         }
         val palm = kotlin.math.hypot(px[0] - px[9], py[0] - py[9]).coerceAtLeast(4f)
-        val finger = palm * 0.34f          // 比手指粗一點,整根手指都包進去
-        val bones = intArrayOf(0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 9, 10, 10, 11, 11, 12,
-            13, 14, 14, 15, 15, 16, 17, 18, 18, 19, 19, 20)
+        val finger = palm * 0.26f
+        val bones = intArrayOf(1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 9, 10, 10, 11, 11, 12, 13, 14, 14, 15, 15, 16, 17, 18, 18, 19, 19, 20)
         handPath.reset()
         handPath.moveTo(px[0], py[0])
         for (i in intArrayOf(1, 2, 5, 9, 13, 17)) handPath.lineTo(px[i], py[i])
         handPath.close()
-        val img = f.image
-        // 鏡頭畫面 → 疊加層:等比例縮放,拇指尖對到 (cx, cy)
-        val k = s / img.height
-        val m = android.graphics.Matrix().apply {
-            setScale(k, k)
-            postTranslate(cx * hw - mx * img.width * k, cy * hh - my * img.height * k)
-        }
         val p = handPaint
         renderer.updateHand(hw, hh) { b ->
             b.eraseColor(android.graphics.Color.TRANSPARENT)
             val c = android.graphics.Canvas(b)
-            // 1. 手的形狀當遮罩(白色、邊緣模糊 = 柔化)
-            p.xfermode = null
-            p.color = android.graphics.Color.WHITE
-            p.maskFilter = android.graphics.BlurMaskFilter(palm * 0.1f, android.graphics.BlurMaskFilter.Blur.NORMAL)
-            p.style = android.graphics.Paint.Style.FILL_AND_STROKE
-            p.strokeWidth = finger
-            c.drawPath(handPath, p)
-            p.style = android.graphics.Paint.Style.STROKE
-            for (j in bones.indices step 2) c.drawLine(px[bones[j]], py[bones[j]], px[bones[j + 1]], py[bones[j + 1]], p)
-            // 2. 鏡頭畫面只留在遮罩裡面
+            fun shape(width: Float) {
+                p.style = android.graphics.Paint.Style.FILL_AND_STROKE
+                p.strokeWidth = width
+                c.drawPath(handPath, p)
+                p.style = android.graphics.Paint.Style.STROKE
+                for (k in bones.indices step 2) {
+                    val a = bones[k]; val e = bones[k + 1]
+                    c.drawLine(px[a], py[a], px[e], py[e], p)
+                }
+            }
+            // 光暈
+            p.color = Hud.LINE
+            p.maskFilter = android.graphics.BlurMaskFilter(palm * 0.25f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+            shape(finger * 1.6f)
+            // 手本身(捏住時變綠)
             p.maskFilter = null
-            p.style = android.graphics.Paint.Style.FILL
-            p.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
-            c.drawBitmap(img, m, p)
-            p.xfermode = null
+            p.color = if (f.pinch) 0xFF7DFFB8.toInt() else 0xFFA8DCFF.toInt()
+            shape(finger)
         }
-        img.recycle()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -2310,6 +2341,7 @@ class MainActivity : Activity(), SensorEventListener {
         val az = sensorAz
         val down = sensorDown
         lastAz = az
+        recordHead(az, down)
         if (calibrating) { calibTick(az, down); return@Runnable }
         // 面板打開時畫面不動,紅點才不會因為網頁忙著轉畫面而亂飄
         if (renderer.mode == VrRenderer.MODE_YT && !menuOpen) youtubeLook(az, down)
@@ -2711,6 +2743,7 @@ class MainActivity : Activity(), SensorEventListener {
         dwellDone = false
         redraw()
         if (open) refreshHandButton()   // VR180:面板多一顆「手開 / 手關」
+        handRefSet = false              // 用手操作:以面板打開時頭的方向為中心(手在鏡頭中間 = 面板中間)
         if (open) {
             menu.volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
             menu.volumeMax = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
