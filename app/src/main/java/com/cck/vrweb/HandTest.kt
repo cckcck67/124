@@ -149,7 +149,8 @@ class HandTest(
             for (i in 0..9) {
                 val id = i.toString()
                 if (id in listed) continue
-                try { sb.append("沒列出但讀得到:").append(describe(id, cm.getCameraCharacteristics(id))).append('\n') }
+                // 先讀完再寫,讀不到的不留下半句
+                try { val d = describe(id, cm.getCameraCharacteristics(id)); sb.append("沒列出但讀得到:").append(d).append('\n') }
                 catch (e: Exception) {}
             }
             return sb.toString().trimEnd()
