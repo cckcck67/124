@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>手勢測試</title>
+<style>
+  html, body { margin: 0; height: 100%; color: #eefaff; font-family: sans-serif; overflow: hidden; background: #01040b; }
+  #setup { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 10px 14px; box-sizing: border-box; gap: 8px;
+    background: linear-gradient(#2a6fb026 1px, transparent 1px) 0 0 / 32px 32px,
+                linear-gradient(90deg, #2a6fb026 1px, transparent 1px) 0 0 / 32px 32px,
+                radial-gradient(ellipse at 50% 45%, #0d2c5a 0%, #061027 55%, #01040b 100%); }
+  h1 { margin: 0; font-size: 22px; letter-spacing: .1em; color: #d6f2ff; text-shadow: 0 0 10px #2fa8ff; }
+  #main { flex: 1; display: flex; gap: 10px; min-height: 0; }
+  @media (orientation: portrait) { #main { flex-direction: column; } }
+  #preview { flex: 1.3; min-height: 0; min-width: 0; position: relative; border: 1px solid #2fa8ff; background: #000; }
+  #pv { width: 100%; height: 100%; display: block; }
+  #side { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+  #stats { font-size: 15px; line-height: 1.55; color: #bfe6ff; white-space: pre-line; }
+  #help { font-size: 14px; line-height: 1.5; color: #6fb2e6; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { flex: 1; min-width: 110px; font-size: 16px; padding: 10px 8px; color: #d6f2ff; background: #0a2348;
+    border: 1px solid #2fa8ff; border-radius: 4px; box-shadow: 0 0 8px #2fa8ff55 inset; }
+  button.go { background: #0f3c2a; border-color: #3dff9a; box-shadow: 0 0 8px #3dff9a55 inset; }
+  #msg { color: #ffd479; font-size: 15px; }
+  #vr { position: absolute; inset: 0; display: none; background: #000; }
+  #vr canvas { width: 100%; height: 100%; display: block; }
+  video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="setup">
+  <h1>手勢測試</h1>
+  <div id="main">
+    <div id="preview"><canvas id="pv"></canvas></div>
+    <div id="side">
+      <div id="msg">準備鏡頭中…</div>
+      <div id="stats"></div>
+      <div class="row">
+        <button id="btnCam">換鏡頭</button>
+        <button id="btnVr" class="go">放進盒子測試</button>
+      </div>
+      <div class="row">
+        <button id="btnReset">重新計算</button>
+        <button id="btnCopy">複製結果</button>
+      </div>
+      <div id="help">
+        1. 先不戴盒子:把手舉到手機背面鏡頭前,看左邊畫面有沒有畫出手的骨架<br>
+        2. 試「捏一下」(食指和拇指碰一下)、「張開手掌」停 1 秒,手機會震動、發出聲音<br>
+        3. 按「放進盒子測試」→ 手機放進 VR 盒子:紅點跟著食指,紅點移到圓圈上捏一下 = 點中<br>
+        4. 測 5~10 分鐘,按手機返回鍵回來看結果,按「複製結果」貼給開發者<br>
+        注意:要看盒子前面有沒有讓鏡頭看出去的開口
+      </div>
+    </div>
+  </div>
+</div>
+<div id="vr"><canvas id="vc"></canvas></div>
+<video id="cam" playsinline muted></video>
+
+<script>
+'use strict';
+// ---------------- 參數 ----------------
+const MP_VER = '0.10.14';
+const q = new URLSearchParams(location.search);
+const MP_LIB = q.get('mp') || ('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP_VER);
+const MP_MODEL = q.get('model') ||
+  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const PINCH_ON = 0.30, PINCH_OFF = 0.45;   // 拇指尖到食指尖的距離 ÷ 手掌長度
+const PALM_HOLD = 800;                      // 張開手掌要停多久(毫秒)
+const DOT_SMOOTH = 0.5;                     // 紅點平滑(越小越穩、越慢)
+const PICK_BEFORE = 150;                    // 點選用「捏之前」多久的紅點位置(捏的時候食指會動)
+const TARGETS = 4;                          // 盒子裡的圓圈數
+
+const Hand = window.Hand || {               // App 提供;電腦上測試時用替身
+  temp: () => '{"battery":-1,"thermal":-1}', vibrate: () => {}, landscape: () => {}, copy: t => console.log(t), close: () => {},
+};
+const $ = id => document.getElementById(id);
+const video = $('cam');
+
+// ---------------- 狀態 ----------------
+let landmarker = null, cams = [], camIdx = -1, camLabel = '', stream = null;
+let vrOn = false;
+let lastVideoTime = -1;
+let hand = null;            // 最新一隻手的 21 個點(畫面比例 0~1)
+let handSize = 0;           // 手腕到中指根部的距離(佔畫面高度)
+let pinch = false, palmSince = 0, palmFired = false, fist = false;
+let dot = null;             // 平滑後的紅點(0~1)
+const dotHist = [];         // [時間, x, y]
+let hitFlash = { i: -1, t: 0 }, eventText = '', eventAt = 0, statsShown = 0;
+let stats;
+function resetStats() {
+  stats = { start: performance.now(), frames: 0, handFrames: 0, inferMs: 0, pinches: 0, palms: 0, hits: 0, misses: 0,
+            recent: [], tempStart: null, tempNow: null, thermal: -1, lost: 0 };
+  readTemp();
+}
+
+// ---------------- 溫度 ----------------
+const THERMAL = ['正常', '微溫', '溫熱', '很熱(可能降速)', '過熱', '危險', '即將關機'];
+function readTemp() {
+  try {
+    const t = JSON.parse(Hand.temp());
+    if (t.battery > 0) {
+      if (stats.tempStart == null) stats.tempStart = t.battery;
+      stats.tempNow = t.battery;
+    }
+    stats.thermal = t.thermal;
+  } catch (e) {}
+}
+setInterval(readTemp, 5000);
+
+// ---------------- 聲音、震動 ----------------
+let actx = null;
+function beep(freq, ms) {
+  try {
+    actx = actx || new AudioContext();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.25, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + ms / 1000);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + ms / 1000);
+  } catch (e) {}
+}
+function feedback(kind) {
+  if (kind === 'pinch') { beep(880, 120); Hand.vibrate(30); }
+  else if (kind === 'hit') { beep(1320, 180); Hand.vibrate(60); }
+  else if (kind === 'palm') { beep(523, 300); Hand.vibrate(120); }
+}
+function event(text) { eventText = text; eventAt = performance.now(); }
+
+// ---------------- 鏡頭 ----------------
+async function listCams() {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    cams = all.filter(d => d.kind === 'videoinput');
+  } catch (e) { cams = []; }
+}
+async function openCam(idx) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  const v = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } };
+  if (idx >= 0 && cams[idx]) v.deviceId = { exact: cams[idx].deviceId };
+  else v.facingMode = { ideal: 'environment' };
+  stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: false });
+  video.srcObject = stream;
+  await video.play();
+  const tr = stream.getVideoTracks()[0];
+  const s = tr.getSettings();
+  camLabel = (tr.label || '鏡頭') + (s.facingMode ? ' / ' + s.facingMode : '');
+  if (idx < 0) {   // 第一次:權限拿到後才看得到鏡頭名稱,找出目前用的是第幾個
+    await listCams();
+    camIdx = Math.max(0, cams.findIndex(c => c.deviceId === s.deviceId));
+  } else camIdx = idx;
+  lastVideoTime = -1;
+}
+function isFront() { return /front|user|前/i.test(camLabel); }
+
+// ---------------- 手勢判斷 ----------------
+function dist(a, b) {
+  const ar = video.videoWidth / Math.max(1, video.videoHeight);   // x 換成和 y 同樣的長度單位
+  return Math.hypot((a.x - b.x) * ar, a.y - b.y);
+}
+function fingerOpen(lm, tip, pip) { return dist(lm[tip], lm[0]) > dist(lm[pip], lm[0]) * 1.15; }
+function fingerClosed(lm, tip, pip) { return dist(lm[tip], lm[0]) < dist(lm[pip], lm[0]); }
+
+/** 每一張畫面的結果(lm = 21 個點或 null) */
+function onHand(lm, now) {
+  stats.frames++;
+  stats.recent.push([now, !!lm]);
+  while (stats.recent.length && now - stats.recent[0][0] > 10000) stats.recent.shift();
+  if (!lm) {
+    if (hand) stats.lost++;
+    hand = null;
+    pinch = false; palmSince = 0; palmFired = false; fist = false;
+    return;
+  }
+  stats.handFrames++;
+  hand = lm;
+  const palmLen = dist(lm[0], lm[9]);
+  handSize = palmLen;
+  // 紅點 = 食指尖
+  const p = lm[8];
+  const x = isFront() ? 1 - p.x : p.x;
+  dot = dot ? { x: dot.x + (x - dot.x) * DOT_SMOOTH, y: dot.y + (p.y - dot.y) * DOT_SMOOTH } : { x, y: p.y };
+  dotHist.push([now, dot.x, dot.y]);
+  while (dotHist.length && now - dotHist[0][0] > 1000) dotHist.shift();
+  // 捏:拇指尖和食指尖靠近(有緩衝,避免一直開關)
+  const r = dist(lm[4], lm[8]) / Math.max(1e-6, palmLen);
+  if (!pinch && r < PINCH_ON) {
+    pinch = true;
+    stats.pinches++;
+    onPinch(now);
+  } else if (pinch && r > PINCH_OFF) pinch = false;
+  // 張開手掌:四指都伸直、沒有在捏
+  const open = !pinch && fingerOpen(lm, 8, 6) && fingerOpen(lm, 12, 10) && fingerOpen(lm, 16, 14) && fingerOpen(lm, 20, 18);
+  if (open) {
+    if (!palmSince) palmSince = now;
+    if (!palmFired && now - palmSince > PALM_HOLD) {
+      palmFired = true;
+      stats.palms++;
+      feedback('palm');
+      event('張開手掌');
+    }
+  } else { palmSince = 0; palmFired = false; }
+  fist = fingerClosed(lm, 8, 6) && fingerClosed(lm, 12, 10) && fingerClosed(lm, 16, 14) && fingerClosed(lm, 20, 18);
+}
+
+/** 盒子裡的圓圈位置(單眼畫面中,0~1) */
+function targetPos(i) { return { x: (i + 1) / (TARGETS + 1), y: 0.5, r: 0.07 }; }
+
+function onPinch(now) {
+  // 捏的時候食指會往拇指移動:用捏之前的紅點位置判斷點到哪裡
+  let pick = dot;
+  for (let i = dotHist.length - 1; i >= 0; i--) {
+    if (now - dotHist[i][0] >= PICK_BEFORE) { pick = { x: dotHist[i][1], y: dotHist[i][2] }; break; }
+  }
+  if (vrOn && pick) {
+    const hit = targetAt(pick);
+    if (hit >= 0) {
+      stats.hits++;
+      hitFlash = { i: hit, t: now };
+      feedback('hit');
+      event('點中第 ' + (hit + 1) + ' 個');
+      return;
+    }
+    stats.misses++;
+  }
+  feedback('pinch');
+  event('捏一下');
+}
+function targetAt(p) {
+  // 紅點座標(鏡頭畫面 0~1)換成盒子單眼畫面上的位置
+  const e = camToEye(p);
+  for (let i = 0; i < TARGETS; i++) {
+    const t = targetPos(i);
+    if (Math.hypot(e.x - t.x, (e.y - t.y) * EYE_H_OVER_W) < t.r * 1.4) return i;
+  }
+  return -1;
+}
+
+// ---------------- 偵測迴圈 ----------------
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now();
+  if (landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    const t0 = performance.now();
+    let res = null;
+    try { res = landmarker.detectForVideo(video, now); } catch (e) { $('msg').textContent = '偵測錯誤:' + e.message; }
+    stats.inferMs += performance.now() - t0;
+    onHand(res && res.landmarks && res.landmarks.length ? res.landmarks[0] : null, now);
+  }
+  draw(now);
+}
+
+// ---------------- 畫面 ----------------
+const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+               [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+
+/** 鏡頭畫面 + 手的骨架,畫在 (x, y, w, h) 範圍內 */
+function drawCam(g, x, y, w, h) {
+  const front = isFront();
+  g.save();
+  g.beginPath(); g.rect(x, y, w, h); g.clip();
+  if (video.videoWidth) {
+    g.save();
+    if (front) { g.translate(x * 2 + w, 0); g.scale(-1, 1); }   // 前鏡頭左右顛倒(像照鏡子)
+    g.globalAlpha = vrOn ? 0.55 : 1;
+    g.drawImage(video, x, y, w, h);
+    g.restore();
+  }
+  if (hand) {
+    const px = p => x + (front ? 1 - p.x : p.x) * w, py = p => y + p.y * h;
+    g.strokeStyle = pinch ? '#3dff9a' : '#2fa8ff';
+    g.lineWidth = Math.max(2, w / 200);
+    g.beginPath();
+    for (const [a, b] of BONES) { g.moveTo(px(hand[a]), py(hand[a])); g.lineTo(px(hand[b]), py(hand[b])); }
+    g.stroke();
+    g.fillStyle = '#d6f2ff';
+    for (const p of hand) { g.beginPath(); g.arc(px(p), py(p), Math.max(2, w / 160), 0, 7); g.fill(); }
+  }
+  g.restore();
+}
+
+function fit(c) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  return c.getContext('2d');
+}
+
+function statText(now) {
+  const sec = (now - stats.start) / 1000;
+  const fps = stats.frames / Math.max(1, sec);
+  const recentSeen = stats.recent.filter(r => r[1]).length / Math.max(1, stats.recent.length);
+  const temp = stats.tempNow == null ? '讀不到' :
+    stats.tempStart.toFixed(1) + ' → ' + stats.tempNow.toFixed(1) + ' 度(電池)';
+  return [
+    '鏡頭:' + (camLabel || '—'),
+    '測試時間:' + Math.floor(sec / 60) + ' 分 ' + Math.floor(sec % 60) + ' 秒',
+    '每秒偵測:' + fps.toFixed(1) + ' 次,每次 ' + (stats.inferMs / Math.max(1, stats.frames)).toFixed(0) + ' 毫秒',
+    '看到手:最近 10 秒 ' + Math.round(recentSeen * 100) + '%(手不見 ' + stats.lost + ' 次)',
+    '手的大小:' + (hand ? Math.round(handSize * 100) + '%(越小 = 越遠)' : '—'),
+    '現在:' + (!hand ? '沒有手' : pinch ? '捏住' : fist ? '握拳' : palmFired ? '張開手掌' : '手'),
+    '捏:' + stats.pinches + ' 次,張開手掌:' + stats.palms + ' 次',
+    '盒子內點中圓圈:' + stats.hits + ' 次,沒點中:' + stats.misses + ' 次',
+    '溫度:' + temp + (stats.thermal >= 0 ? ',手機狀態 ' + (THERMAL[stats.thermal] || stats.thermal) : ''),
+  ].join('\n');
+}
+
+// 盒子裡:左右兩眼各一份;鏡頭畫面放在單眼中間(佔 CAM_SCALE 高度),紅點可以超出鏡頭畫面範圍
+const CAM_SCALE = 0.7;
+let EYE_H_OVER_W = 1;
+function camRect(ew, eh) {
+  const ar = video.videoWidth ? video.videoWidth / video.videoHeight : 4 / 3;
+  let h = eh * CAM_SCALE, w = h * ar;
+  if (w > ew * 0.9) { w = ew * 0.9; h = w / ar; }
+  return { x: (ew - w) / 2, y: (eh - h) / 2, w, h };
+}
+/** 鏡頭畫面座標(0~1)→ 單眼畫面座標(0~1) */
+function camToEye(p) {
+  const c = $('vc');
+  const ew = c.width / 2, eh = c.height;
+  const r = camRect(ew, eh);
+  return { x: (r.x + p.x * r.w) / ew, y: (r.y + p.y * r.h) / eh };
+}
+
+function draw(now) {
+  if (!vrOn) {
+    const c = $('pv'), g = fit(c);
+    g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+    // 鏡頭畫面維持比例,置中
+    const ar = video.videoWidth ? video.videoWidth / video.videoHeight : 4 / 3;
+    let w = c.width, h = w / ar;
+    if (h > c.height) { h = c.height; w = h * ar; }
+    drawCam(g, (c.width - w) / 2, (c.height - h) / 2, w, h);
+    if (dot && hand) {
+      const x = (c.width - w) / 2 + dot.x * w, y = (c.height - h) / 2 + dot.y * h;
+      g.fillStyle = pinch ? '#3dff9a' : '#ff3b3b';
+      g.beginPath(); g.arc(x, y, Math.max(6, w / 50), 0, 7); g.fill();
+    }
+    if (now - eventAt < 1200) {
+      g.fillStyle = '#ffd479'; g.font = Math.round(c.height / 10) + 'px sans-serif'; g.textAlign = 'center';
+      g.fillText(eventText, c.width / 2, c.height * 0.15);
+    }
+    if (now - statsShown > 500) { statsShown = now; $('stats').textContent = statText(now); }
+    return;
+  }
+  const c = $('vc'), g = fit(c);
+  const ew = c.width / 2, eh = c.height;
+  EYE_H_OVER_W = eh / ew;
+  g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+  for (let s = 0; s < 2; s++) {
+    g.save();
+    g.translate(s * ew, 0);
+    g.beginPath(); g.rect(0, 0, ew, eh); g.clip();
+    const r = camRect(ew, eh);
+    drawCam(g, r.x, r.y, r.w, r.h);
+    g.strokeStyle = '#2fa8ff88'; g.lineWidth = 2; g.strokeRect(r.x, r.y, r.w, r.h);
+    // 圓圈
+    const hover = dot && hand ? targetAt(dot) : -1;
+    for (let i = 0; i < TARGETS; i++) {
+      const t = targetPos(i);
+      const flash = hitFlash.i === i && now - hitFlash.t < 500;
+      g.lineWidth = Math.max(3, ew / 150);
+      g.strokeStyle = flash ? '#3dff9a' : i === hover ? '#ffd479' : '#d6f2ff';
+      g.fillStyle = flash ? '#3dff9a66' : i === hover ? '#ffd47933' : '#00000055';
+      g.beginPath(); g.arc(t.x * ew, t.y * eh, t.r * ew, 0, 7); g.fill(); g.stroke();
+    }
+    // 紅點
+    if (dot && hand) {
+      const e = camToEye(dot);
+      g.fillStyle = pinch ? '#3dff9a' : '#ff3b3b';
+      g.beginPath(); g.arc(e.x * ew, e.y * eh, Math.max(6, ew / 60), 0, 7); g.fill();
+    }
+    // 文字
+    g.fillStyle = '#bfe6ff'; g.textAlign = 'center';
+    g.font = Math.round(eh / 22) + 'px sans-serif';
+    const sec = (now - stats.start) / 1000;
+    const fps = stats.frames / Math.max(1, sec);
+    g.fillText((hand ? '看到手' : '沒有手') + '  每秒 ' + fps.toFixed(0) + ' 次  點中 ' + stats.hits +
+      (stats.tempNow != null ? '  ' + stats.tempNow.toFixed(1) + '度' : ''), ew / 2, eh * 0.1);
+    if (now - eventAt < 1200) {
+      g.fillStyle = '#ffd479'; g.font = Math.round(eh / 14) + 'px sans-serif';
+      g.fillText(eventText, ew / 2, eh * 0.92);
+    }
+    g.restore();
+  }
+}
+
+// ---------------- 按鈕、返回鍵 ----------------
+function setVr(on) {
+  vrOn = on;
+  $('vr').style.display = on ? 'block' : 'none';
+  $('setup').style.display = on ? 'none' : 'flex';
+  Hand.landscape(on);
+}
+/** App 的返回鍵:盒子畫面 → 回到結果;結果頁 → 交給 App 關閉(回傳 false) */
+window.handBack = function () {
+  if (vrOn) { setVr(false); return true; }
+  return false;
+};
+$('btnVr').onclick = () => { try { actx = actx || new AudioContext(); actx.resume(); } catch (e) {} setVr(true); };
+$('btnReset').onclick = () => resetStats();
+$('btnCopy').onclick = () => { Hand.copy('【手勢測試結果】\n' + statText(performance.now())); };
+$('btnCam').onclick = async () => {
+  await listCams();
+  if (cams.length < 2) { $('msg').textContent = '只找到 ' + cams.length + ' 個鏡頭'; return; }
+  try {
+    await openCam((camIdx + 1) % cams.length);
+    resetStats();
+    $('msg').textContent = '換到第 ' + (camIdx + 1) + ' / ' + cams.length + ' 個鏡頭';
+  } catch (e) { $('msg').textContent = '這個鏡頭打不開:' + e.message; }
+};
+
+// ---------------- 開始 ----------------
+async function start() {
+  resetStats();
+  requestAnimationFrame(loop);
+  try {
+    await openCam(-1);
+    $('msg').textContent = '鏡頭已開啟,載入手部辨識中…';
+  } catch (e) {
+    $('msg').textContent = '鏡頭打不開:' + e.message;
+    return;
+  }
+  try {
+    const mp = await import(MP_LIB + '/vision_bundle.mjs');
+    const files = await mp.FilesetResolver.forVisionTasks(MP_LIB + '/wasm');
+    const make = delegate => mp.HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: MP_MODEL, delegate },
+      runningMode: 'VIDEO', numHands: 1,
+      minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    });
+    let how = '手機顯示晶片(GPU)';
+    try { landmarker = await make('GPU'); } catch (e) { how = 'CPU'; landmarker = await make('CPU'); }
+    resetStats();
+    $('msg').textContent = '準備好了(用 ' + how + ' 辨識)。把手舉到鏡頭前';
+  } catch (e) {
+    $('msg').textContent = '手部辨識載入失敗(第一次需要網路):' + e.message;
+  }
+}
+// 測試用:直接送入手的點
+window.__feedHand = (lm, now) => onHand(lm, now ?? performance.now());
+window.__stats = () => stats;
+window.__setVr = setVr;
+start();
+</script>
+</body>
+</html>

@@ -66,6 +66,7 @@ class MainActivity : Activity(), SensorEventListener {
         /** App 內建首頁 */
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
         const val WEB_START = WebPresentation.APP_ORIGIN + "/assets/start.html"
+        const val REQ_CAMERA = 8
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
 
         // 目前的功能畫面
@@ -475,6 +476,7 @@ class MainActivity : Activity(), SensorEventListener {
             addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
+            addRow(settingRow("手勢測試(用手機背面鏡頭看手,試用手操作)") { startHandTest() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
             addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
@@ -491,6 +493,39 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private var subScreen = false   // 設定 / 我的影片(從首頁打開)
+
+    // ---------------- 手勢測試 ----------------
+    private var handTest: HandTest? = null
+
+    /** 手勢測試頁(先要相機權限);關閉後回到設定頁 */
+    private fun startHandTest() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.CAMERA), REQ_CAMERA)
+            return
+        }
+        val t = HandTest(this,
+            onClose = {
+                handTest = null
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                showSettings()
+            },
+            onLandscape = { on ->
+                requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            })
+        handTest = t
+        showOverlay(t.web)
+        subScreen = true
+        t.start()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CAMERA) {
+            if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) startHandTest()
+            else toast("沒有相機權限,無法做手勢測試")
+        }
+    }
 
     // ---------------- 閃退紀錄 ----------------
 
@@ -2029,6 +2064,7 @@ class MainActivity : Activity(), SensorEventListener {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
+            handTest != null -> handTest?.back()       // 手勢測試:盒子畫面 → 結果 → 設定頁
             calibrating -> endCalibration(false)       // VR 檢測:取消,不儲存
             vrMode -> setVr(false)
             subScreen -> goHome()                       // 設定 / 我的影片 → 首頁
@@ -3093,6 +3129,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
+        handTest?.close()   // 離開 App 就關掉鏡頭
         if (renderer.showCompanion) companion.stop()
         stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()
