@@ -47,7 +47,7 @@ class HandGestureTest {
     /** 送 n 張畫面(每張 33 毫秒),回傳捏了幾次 */
     private fun feed(g: HandGesture, lm: FloatArray, n: Int, t: LongArray): Int {
         var c = 0
-        repeat(n) { t[0] += 33; if (g.update(lm, null, t[0], 1f)) c++ }
+        repeat(n) { t[0] = t[0] + 33L; if (g.update(lm, null, t[0], 1f)) c++ }
         return c
     }
 
