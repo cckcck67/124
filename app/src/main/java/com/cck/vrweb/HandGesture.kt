@@ -5,8 +5,9 @@ import kotlin.math.sqrt
 /**
  * 手勢判斷(和 assets/handtest.html 同一套規則,手勢測試頁實測過):
  * - 捏 = 拇指尖碰食指「指尖」、食指伸出去、不是握拳、維持 0.1 秒(握拳不會被當成捏)
- * - 紅點 = 手掌中心(手腕、食指 / 中指 / 小指根部的平均):張開、握拳、捏都幾乎不動
- *   (使用者試過:兩指中間會亂跑,拇指尖在握手時會移動)
+ * - 紅點 = 像握著一根手把,手把前端的位置:從手掌中心(手腕、食指 / 中指 / 小指根部的平均)
+ *   沿著「手腕 → 中指根部」的方向往前 AHEAD 個手掌長。張開、握拳、捏都幾乎不動
+ *   (使用者試過:兩指中間會亂跑、拇指尖在握手時會移動、手掌中心擋在手裡)
  * 距離用 MediaPipe 的真實 3D 座標(公尺),手怎麼轉都一樣;沒有 3D 座標時用畫面座標。
  */
 class HandGesture {
@@ -17,6 +18,17 @@ class HandGesture {
         const val INDEX_OUT = 1.15f     // 食指尖到手腕 > 食指根部到手腕 × 這個倍數
         const val DOT_SMOOTH = 0.5f     // 紅點平滑
         const val PICK_BEFORE = 100L    // 點選用捏之前多久的紅點位置
+        const val AHEAD = 1.5f          // 紅點在手掌中心前方幾個手掌長(像手把的前端)
+
+        /**
+         * 紅點(鏡頭畫面座標):手掌中心 + AHEAD × (手腕 → 中指根部),
+         * 也就是沿手指方向往前 AHEAD 個手掌長(畫面座標直接相加,不受寬高比影響)
+         */
+        fun pointer(lm: FloatArray): FloatArray {
+            val cx = (lm[0] + lm[5 * 2] + lm[9 * 2] + lm[17 * 2]) / 4f
+            val cy = (lm[1] + lm[5 * 2 + 1] + lm[9 * 2 + 1] + lm[17 * 2 + 1]) / 4f
+            return floatArrayOf(cx + (lm[9 * 2] - lm[0]) * AHEAD, cy + (lm[9 * 2 + 1] - lm[1]) * AHEAD)
+        }
     }
 
     var pinch = false; private set
@@ -57,8 +69,9 @@ class HandGesture {
         lm = landmarks
         world = worldLandmarks
         aspect = camAspect
-        val mx = (lm[0] + lm[5 * 2] + lm[9 * 2] + lm[17 * 2]) / 4f
-        val my = (lm[1] + lm[5 * 2 + 1] + lm[9 * 2 + 1] + lm[17 * 2 + 1]) / 4f
+        val pt = pointer(lm)
+        val mx = pt[0]
+        val my = pt[1]
         if (!hasDot) { dotX = mx; dotY = my; hasDot = true }
         else { dotX += (mx - dotX) * DOT_SMOOTH; dotY += (my - dotY) * DOT_SMOOTH }
         hist.addLast(floatArrayOf(now.toFloat(), dotX, dotY))

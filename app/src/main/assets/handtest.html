@@ -52,7 +52,7 @@
       <div id="help">
         1. 先不戴盒子:把手舉到手機背面鏡頭前,看左邊畫面有沒有畫出手的骨架<br>
         2. 試「捏一下」(食指和拇指碰一下)、「張開手掌」停 1 秒,手機會震動、發出聲音<br>
-        3. 按「放進盒子測試」→ 手機放進 VR 盒子:紅點在手掌中心;手在黃框內移動,紅點就走得到畫面邊緣;紅點移到圓圈上捏一下 = 點中<br>
+        3. 按「放進盒子測試」→ 手機放進 VR 盒子:紅點在手的前方(像握著手把的前端);手在黃框內移動,紅點就走得到畫面邊緣;紅點移到圓圈上捏一下 = 點中<br>
         4. 也試試握拳,看會不會被當成捏(結果有「握拳」次數)<br>
         5. 測 5~10 分鐘,按手機返回鍵回來看結果;按「鏡頭資訊」再按「複製結果」,貼給開發者<br>
         注意:要看盒子前面有沒有讓鏡頭看出去的開口
@@ -78,7 +78,7 @@ const PALM_HOLD = 800;                      // 張開手掌要停多久(毫秒)
 const FIST_HOLD = 300;                      // 握拳要停多久才記一次
 const DOT_SMOOTH = 0.5;                     // 紅點平滑(越小越穩、越慢)
 const PICK_BEFORE = 100;                    // 點選用「捏之前」多久的紅點位置
-const REACH = 0.8;                          // 盒子裡:手在鏡頭中間 80% 的範圍移動,紅點就走遍整個畫面
+const REACH = 0.9;                          // 盒子裡:手在鏡頭中間 90% 的範圍移動,紅點就走遍整個畫面
 // 盒子裡的圓圈(單眼畫面 0~1):中間一排 4 個 + 上面 1 個
 const TARGET_POS = [[0.15, 0.5], [0.38, 0.5], [0.62, 0.5], [0.85, 0.5], [0.5, 0.2]];
 const TARGETS = TARGET_POS.length;
@@ -198,8 +198,9 @@ function onHand(lm, now, world) {
   handSize = dist(lm[0], lm[9]);
   geo = world ? Object.assign(world.slice(), { world: true }) : lm;
   const palmLen = gd(0, 9);
-  // 紅點 = 手掌中心(手腕、食指 / 中指 / 小指根部的平均;和 App 的 VR180 用手操作一樣)
-  const m = { x: (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4, y: (lm[0].y + lm[5].y + lm[9].y + lm[17].y) / 4 };
+  // 像握著手把:手掌中心沿「手腕 → 中指根部」往前 1.5 個手掌長(和 App 的 HandGesture.pointer 一樣)
+  const pc = { x: (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4, y: (lm[0].y + lm[5].y + lm[9].y + lm[17].y) / 4 };
+  const m = { x: pc.x + (lm[9].x - lm[0].x) * 1.5, y: pc.y + (lm[9].y - lm[0].y) * 1.5 };
   const x = isFront() ? 1 - m.x : m.x;
   dot = dot ? { x: dot.x + (x - dot.x) * DOT_SMOOTH, y: dot.y + (m.y - dot.y) * DOT_SMOOTH } : { x, y: m.y };
   dotHist.push([now, dot.x, dot.y]);

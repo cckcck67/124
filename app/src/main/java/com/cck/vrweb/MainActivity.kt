@@ -69,8 +69,8 @@ class MainActivity : Activity(), SensorEventListener {
         const val REQ_CAMERA = 8
         // 用手操作:手移動「鏡頭視角的這個比例」(約左右 55 度、上下 40 度)紅點就走遍整個面板
         // (手到鏡頭邊角會辨識不到;使用者說 0.6 太小)
-        const val HAND_REACH = 0.8f
-        const val HAND_SCALE = 0.48f     // 手的大小(鏡頭畫面高度 1 = 疊加層高度的幾倍;使用者說 0.6 的 0.8 倍)
+        const val HAND_REACH = 0.9f      // 使用者:0.6、0.8 都太小,先試 0.9
+        const val HAND_SCALE = 0.6f      // 手的大小(鏡頭畫面高度 1 = 疊加層高度的幾倍;使用者試過 0.48 太小)
         const val HAND_SHOW_MS = 300L    // 多久沒看到手就回到用頭操作
         // 手開時發光手 / 面板 / 紅點的距離:約 0.6 公尺(每隻眼往中間轉 = 半個瞳距 0.0315 公尺 ÷ 0.6 公尺 = 0.0525 弧度)
         const val HAND_NEAR = 0.0525f
@@ -682,8 +682,9 @@ class MainActivity : Activity(), SensorEventListener {
         val hw = (hh * pageW.toFloat() / pageH.coerceAtLeast(1)).toInt().coerceIn(hh / 2, hh * 3)
         val s = hh * HAND_SCALE            // 鏡頭畫面高度 1 = 幾個像素
         val lm = f.lm
-        val mx = (lm[0] + lm[10] + lm[18] + lm[34]) / 4f   // 手掌中心(和 HandGesture 的紅點一樣)
-        val my = (lm[1] + lm[11] + lm[19] + lm[35]) / 4f
+        val pt = HandGesture.pointer(lm)   // 紅點(手把前端)的位置對準 (cx, cy),手畫在它後面
+        val mx = pt[0]
+        val my = pt[1]
         val px = FloatArray(21); val py = FloatArray(21)
         for (i in 0 until 21) {
             px[i] = cx * hw + (lm[i * 2] - mx) * f.aspect * s

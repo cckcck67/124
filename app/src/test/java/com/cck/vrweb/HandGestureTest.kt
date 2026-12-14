@@ -96,11 +96,19 @@ class HandGestureTest {
     }
 
     @Test
-    fun dotOnPalmCenter() {
+    fun dotAheadOfHand() {
         val g = HandGesture(); val t = longArrayOf(1000)
         val lm = hand(pinchCurl, "tip")
         feed(g, lm, 20, t)
-        assertEquals((lm[0] + lm[10] + lm[18] + lm[34]) / 4f, g.dotX, 0.001f)
-        assertEquals((lm[1] + lm[11] + lm[19] + lm[35]) / 4f, g.dotY, 0.001f)
+        // 手掌朝上(手腕在下):紅點在手掌中心上方 1.5 個手掌長(手腕到中指根部 0.2)
+        val cx = (lm[0] + lm[10] + lm[18] + lm[34]) / 4f
+        val cy = (lm[1] + lm[11] + lm[19] + lm[35]) / 4f
+        val p = HandGesture.pointer(lm)
+        assertEquals(p[0], g.dotX, 0.001f)
+        assertEquals(p[1], g.dotY, 0.001f)
+        // 手掌中心 + 1.5 × (手腕 → 中指根部);手腕到中指根部往上 0.2 = 紅點在手掌中心上方 0.3
+        assertEquals(cx + (lm[18] - lm[0]) * 1.5f, p[0], 0.001f)
+        assertEquals(cy + (lm[19] - lm[1]) * 1.5f, p[1], 0.001f)
+        assertEquals(cy - 0.3f, p[1], 0.001f)
     }
 }
