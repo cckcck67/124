@@ -681,44 +681,48 @@ class MainActivity : Activity(), SensorEventListener {
         val hh = 270
         val hw = (hh * pageW.toFloat() / pageH.coerceAtLeast(1)).toInt().coerceIn(hh / 2, hh * 3)
         val s = hh * HAND_SCALE            // 鏡頭畫面高度 1 = 幾個像素
-        val lm = f.lm
-        val pt = HandGesture.pointer(lm)   // 紅點(手把前端)的位置對準 (cx, cy),手畫在它後面
-        val mx = pt[0]
-        val my = pt[1]
-        val px = FloatArray(21); val py = FloatArray(21)
-        for (i in 0 until 21) {
-            px[i] = cx * hw + (lm[i * 2] - mx) * f.aspect * s
-            py[i] = cy * hh + (lm[i * 2 + 1] - my) * s
+        val pt = HandGesture.pointer(f.lm)   // 紅點(手把前端)的位置對準 (cx, cy),手畫在它後面
+        // 兩隻手用同一個換算(另一隻手畫在相對的位置)
+        fun toPx(lm: FloatArray): Pair<FloatArray, FloatArray> {
+            val px = FloatArray(21); val py = FloatArray(21)
+            for (i in 0 until 21) {
+                px[i] = cx * hw + (lm[i * 2] - pt[0]) * f.aspect * s
+                py[i] = cy * hh + (lm[i * 2 + 1] - pt[1]) * s
+            }
+            return Pair(px, py)
         }
-        val palm = kotlin.math.hypot(px[0] - px[9], py[0] - py[9]).coerceAtLeast(4f)
-        val finger = palm * 0.26f
+        val hands = listOfNotNull(toPx(f.lm), f.other?.let { toPx(it) })
         val bones = intArrayOf(1, 2, 2, 3, 3, 4, 5, 6, 6, 7, 7, 8, 9, 10, 10, 11, 11, 12, 13, 14, 14, 15, 15, 16, 17, 18, 18, 19, 19, 20)
-        handPath.reset()
-        handPath.moveTo(px[0], py[0])
-        for (i in intArrayOf(1, 2, 5, 9, 13, 17)) handPath.lineTo(px[i], py[i])
-        handPath.close()
         val p = handPaint
         renderer.updateHand(hw, hh) { b ->
             b.eraseColor(android.graphics.Color.TRANSPARENT)
             val c = android.graphics.Canvas(b)
-            fun shape(width: Float) {
-                p.style = android.graphics.Paint.Style.FILL_AND_STROKE
-                p.strokeWidth = width
-                c.drawPath(handPath, p)
-                p.style = android.graphics.Paint.Style.STROKE
-                for (k in bones.indices step 2) {
-                    val a = bones[k]; val e = bones[k + 1]
-                    c.drawLine(px[a], py[a], px[e], py[e], p)
+            hands.forEachIndexed { n, (px, py) ->
+                val palm = kotlin.math.hypot(px[0] - px[9], py[0] - py[9]).coerceAtLeast(4f)
+                val finger = palm * 0.26f
+                handPath.reset()
+                handPath.moveTo(px[0], py[0])
+                for (i in intArrayOf(1, 2, 5, 9, 13, 17)) handPath.lineTo(px[i], py[i])
+                handPath.close()
+                fun shape(width: Float) {
+                    p.style = android.graphics.Paint.Style.FILL_AND_STROKE
+                    p.strokeWidth = width
+                    c.drawPath(handPath, p)
+                    p.style = android.graphics.Paint.Style.STROKE
+                    for (k in bones.indices step 2) {
+                        val a = bones[k]; val e = bones[k + 1]
+                        c.drawLine(px[a], py[a], px[e], py[e], p)
+                    }
                 }
+                // 光暈
+                p.color = Hud.LINE
+                p.maskFilter = android.graphics.BlurMaskFilter(palm * 0.25f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+                shape(finger * 1.6f)
+                // 手本身(控制紅點的那隻捏住時變綠)
+                p.maskFilter = null
+                p.color = if (n == 0 && f.pinch) 0xFF7DFFB8.toInt() else 0xFFA8DCFF.toInt()
+                shape(finger)
             }
-            // 光暈
-            p.color = Hud.LINE
-            p.maskFilter = android.graphics.BlurMaskFilter(palm * 0.25f, android.graphics.BlurMaskFilter.Blur.NORMAL)
-            shape(finger * 1.6f)
-            // 手本身(捏住時變綠)
-            p.maskFilter = null
-            p.color = if (f.pinch) 0xFF7DFFB8.toInt() else 0xFFA8DCFF.toInt()
-            shape(finger)
         }
     }
 

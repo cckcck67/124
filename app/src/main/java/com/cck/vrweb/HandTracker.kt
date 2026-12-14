@@ -34,7 +34,8 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
 
     /** 一張畫面的結果(座標都是鏡頭畫面比例 0~1,已轉正) */
     class Frame(
-        val lm: FloatArray,        // 21 × (x, y)
+        val lm: FloatArray,        // 控制紅點那隻手:21 × (x, y)
+        val other: FloatArray?,    // 另一隻手(只顯示),沒有 = null
         val aspect: Float,         // 鏡頭畫面寬 / 高
         val dotX: Float, val dotY: Float,     // 紅點(手掌中心,平滑過)
         val pickX: Float, val pickY: Float,   // 捏之前的紅點位置
@@ -60,6 +61,7 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
     private var landmarker: HandLandmarker? = null
     @Volatile private var running = false
     private val gesture = HandGesture()
+    private val picker = HandPicker()
     private var sensorOrientation = 90
     private var fovW = Math.toRadians(68.0).toFloat()   // 鏡頭感光元件長邊 / 短邊方向的視角
     private var fovH = Math.toRadians(53.0).toFloat()
@@ -112,7 +114,7 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
         val opts = HandLandmarker.HandLandmarkerOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(buf).setDelegate(Delegate.CPU).build())
             .setRunningMode(RunningMode.VIDEO)
-            .setNumHands(1)
+            .setNumHands(2)   // 兩隻手都顯示;紅點跟先出現的那隻(HandPicker)
             .setMinHandDetectionConfidence(0.5f)
             .setMinHandPresenceConfidence(0.5f)
             .setMinTrackingConfidence(0.5f)
@@ -192,20 +194,26 @@ class HandTracker(private val act: Activity, private val onFrame: (Frame?) -> Un
         val hands = res.landmarks()
         if (hands.isEmpty()) {
             gesture.lost()
+            picker.lost()
             if (seen) { seen = false; post(null) }
             return
         }
         seen = true
-        val lm = FloatArray(42)
-        hands[0].forEachIndexed { i, p -> if (i < 21) { lm[i * 2] = p.x(); lm[i * 2 + 1] = p.y() } }
-        val wl = res.worldLandmarks().firstOrNull()?.let { pts ->
+        val all = hands.take(2).map { h ->
+            FloatArray(42).also { a -> h.forEachIndexed { i, p -> if (i < 21) { a[i * 2] = p.x(); a[i * 2 + 1] = p.y() } } }
+        }
+        val (idx, changed) = picker.pick(all)
+        if (changed) gesture.lost()   // 換了一隻手控制:捏的狀態重新開始
+        val lm = all[idx]
+        val other = if (all.size >= 2) all[1 - idx] else null
+        val wl = res.worldLandmarks().getOrNull(idx)?.let { pts ->
             FloatArray(63).also { a -> pts.forEachIndexed { i, p -> if (i < 21) { a[i * 3] = p.x(); a[i * 3 + 1] = p.y(); a[i * 3 + 2] = p.z() } } }
         }
         val aspect = bmp.width.toFloat() / bmp.height
         val started = gesture.update(lm, wl, now, aspect)
         val pick = gesture.dotBefore(now)
         val turned = rot == 90 || rot == 270
-        post(Frame(lm, aspect, gesture.dotX, gesture.dotY, pick[0], pick[1], gesture.pinch, started,
+        post(Frame(lm, other, aspect, gesture.dotX, gesture.dotY, pick[0], pick[1], gesture.pinch, started,
             if (turned) fovH else fovW, if (turned) fovW else fovH, capturedAt))
     }
 

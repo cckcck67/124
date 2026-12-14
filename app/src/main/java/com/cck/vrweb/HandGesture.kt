@@ -104,3 +104,46 @@ class HandGesture {
         return floatArrayOf(best?.get(1) ?: dotX, best?.get(2) ?: dotY)
     }
 }
+
+/**
+ * 兩隻手都在畫面上時,決定哪一隻控制紅點:**先出現的那隻**(使用者選的),等它離開畫面才換另一隻。
+ * MediaPipe 每次回傳兩隻手的順序不一定,用「離上一次的位置最近」認出是哪一隻。
+ */
+class HandPicker {
+    private var main: FloatArray? = null    // 控制紅點那隻手上次的手掌中心
+    private var other: FloatArray? = null   // 另一隻手上次的手掌中心
+
+    companion object {
+        fun palmCenter(lm: FloatArray) = floatArrayOf(
+            (lm[0] + lm[10] + lm[18] + lm[34]) / 4f, (lm[1] + lm[11] + lm[19] + lm[35]) / 4f)
+
+        private fun d(a: FloatArray, b: FloatArray): Float {
+            val dx = a[0] - b[0]; val dy = a[1] - b[1]
+            return dx * dx + dy * dy
+        }
+    }
+
+    /** 手都不見了 */
+    fun lost() { main = null; other = null }
+
+    /**
+     * hands = 這一張畫面的手(1 或 2 隻,每隻 21 × (x, y));
+     * 回傳 (控制紅點那隻的索引, 是否換了一隻手 —— 換手時手勢要重新開始)
+     */
+    fun pick(hands: List<FloatArray>): Pair<Int, Boolean> {
+        val c = hands.map { palmCenter(it) }
+        val m = main
+        var idx = 0
+        var changed = false
+        if (m == null) changed = true
+        else if (c.size >= 2) idx = if (d(c[0], m) <= d(c[1], m)) 0 else 1
+        else {
+            // 剩一隻:比較像原本另一隻手 = 先出現的那隻離開了,換這隻控制
+            val o = other
+            if (o != null && d(c[0], o) < d(c[0], m)) changed = true
+        }
+        main = c[idx]
+        other = if (c.size >= 2) c[1 - idx] else null
+        return Pair(idx, changed)
+    }
+}
