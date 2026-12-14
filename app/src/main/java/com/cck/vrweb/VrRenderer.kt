@@ -248,8 +248,6 @@ class VrRenderer(
             uniform sampler2D uHud;
             uniform vec4 uHudRect;
             uniform float uShowHud;
-            uniform sampler2D uHand;
-            uniform float uShowHand;
             varying vec2 vUv;
             void main() {
                 vec2 c = vUv - 0.5;
@@ -263,11 +261,6 @@ class VrRenderer(
                     vec2 p = (uv - uRect.xy) / (uRect.zw - uRect.xy);
                     vec4 pc = texture2D(uPanel, vec2(p.x, 1.0 - p.y));
                     col = pc + col * (1.0 - pc.a);
-                }
-                // 用手操作:半透明的發光手(點陣圖是預乘 alpha,整張乘 0.6 = 半透明)
-                if (uShowHand > 0.5 && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0) {
-                    vec4 hc = texture2D(uHand, vec2(uv.x, 1.0 - uv.y)) * 0.6;
-                    col = hc + col * (1.0 - hc.a);
                 }
                 vec2 d = uv - uCursor;
                 d.x *= uAspect;
@@ -433,28 +426,6 @@ class VrRenderer(
     private var compBitmap: Bitmap? = null
     private var compDirty = false
 
-    // 用手操作:發光手(主執行緒畫好,下一格上傳);大小和疊加層(網頁畫面範圍)同比例
-    @Volatile var showHand = false
-    /**
-     * 用手操作(手開)時,發光手、面板、紅點一起放在手臂伸出去的距離:兩眼各往中間轉的角度(弧度);0 = 不用。
-     * 兩眼同一個位置 = 無限遠,擋在影片前面會變雙影(使用者回報)
-     */
-    @Volatile var handNear = 0f
-    private var handTex = 0
-    private var handBitmap: Bitmap? = null
-    private var handDirty = false
-    private var oHand = 0; private var oShowHand = 0
-
-    fun updateHand(w: Int, h: Int, draw: (Bitmap) -> Unit) {
-        synchronized(panelLock) {
-            val b = handBitmap?.takeIf { it.width == w && it.height == h }
-                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { handBitmap = it }
-            draw(b)
-            handDirty = true
-        }
-        onDirty()
-    }
-
     fun updateCompanion(draw: (Bitmap) -> Unit) {
         synchronized(panelLock) {
             val b = compBitmap ?: Bitmap.createBitmap(COMP_W, COMP_H, Bitmap.Config.ARGB_8888).also { compBitmap = it }
@@ -565,8 +536,6 @@ class VrRenderer(
         oHud = GLES20.glGetUniformLocation(overlay, "uHud")
         oHudRect = GLES20.glGetUniformLocation(overlay, "uHudRect")
         oShowHud = GLES20.glGetUniformLocation(overlay, "uShowHud")
-        oHand = GLES20.glGetUniformLocation(overlay, "uHand")
-        oShowHand = GLES20.glGetUniformLocation(overlay, "uShowHand")
 
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
@@ -603,19 +572,8 @@ class VrRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glGenTextures(1, ids, 0)
-        handTex = ids[0]
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, handTex)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         // GL 環境重建後要重新上傳
-        synchronized(panelLock) {
-            panelDirty = true; hudDirty = true; calibDirty = calibBitmap != null; compDirty = compBitmap != null
-            handDirty = handBitmap != null
-        }
+        synchronized(panelLock) { panelDirty = true; hudDirty = true; calibDirty = calibBitmap != null; compDirty = compBitmap != null }
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -747,14 +705,6 @@ class VrRenderer(
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                 compDirty = false
             }
-            val hb = handBitmap
-            if (handDirty && hb != null) {
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, handTex)
-                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, hb, 0)
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                handDirty = false
-            }
             val cb = calibBitmap
             if (calibDirty && cb != null) {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
@@ -849,12 +799,7 @@ class VrRenderer(
             // 面板距離:左眼往右、右眼往左移 = 面板看起來較近
             // 只有紅點(沒有面板)時放在和網頁同一個距離,才會「貼」在網頁上;
             // 置中倒數和面板用同一個距離(面板看起來不會雙影,倒數也就不會)
-            val near = handNear
-            val depthPx = if (near > 0f) {
-                // 角度 → 單眼畫面的像素(單眼水平視野 fovDeg)
-                (tan(near.toDouble()) / (2 * tan(Math.toRadians(fovDeg / 2.0))) * eyeW).toFloat()
-            } else (if (showPanel || showHud) panelDepth else 0f) * eyeW
-            val ocx = cx - side * depthPx
+            val ocx = cx - side * (if (showPanel || showHud) panelDepth else 0f) * eyeW
             GLES20.glViewport((ocx - r[2] / 2f).toInt(), (cy - r[3] / 2f).toInt(), r[2].toInt(), r[3].toInt())
             drawOverlay()
         }
@@ -1078,8 +1023,7 @@ class VrRenderer(
         val panel = showPanel
         val cursor = showCursor
         val hud = showHud
-        val hand = showHand && handBitmap != null
-        if (!panel && !cursor && !hud && !hand) return
+        if (!panel && !cursor && !hud) return
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)  // 點陣圖是預乘 alpha
         GLES20.glUseProgram(overlay)
@@ -1100,10 +1044,6 @@ class VrRenderer(
         val hw = HUD_H * pageH / pageW / 2f
         GLES20.glUniform4f(oHudRect, 0.5f - hw, 0.5f - HUD_H / 2f, 0.5f + hw, 0.5f + HUD_H / 2f)
         GLES20.glUniform1f(oShowHud, if (hud) 1f else 0f)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, handTex)
-        GLES20.glUniform1i(oHand, 7)
-        GLES20.glUniform1f(oShowHand, if (hand) 1f else 0f)
         bindQuad(oPos, oUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisable(GLES20.GL_BLEND)

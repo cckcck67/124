@@ -56,15 +56,6 @@ object Hud {
             p.lineTo(18f, 40f); p.lineTo(6f, 40f); p.close()
         }
         when (name) {
-            "hand" -> {     // 手掌:四根手指 + 拇指 + 手掌
-                for (k in 0..3) {
-                    val x = 20f + k * 9f
-                    p.addRoundRect(r(x - 3.5f, 8f + kotlin.math.abs(k - 1.5f) * 4f, x + 3.5f, 36f), 3.5f, 3.5f, Path.Direction.CW)
-                }
-                p.moveTo(14f, 34f); p.lineTo(8f, 26f)
-                p.moveTo(16f, 30f); p.lineTo(16f, 46f)
-                p.addRoundRect(r(16f, 30f, 51f, 56f), 8f, 8f, Path.Direction.CW)
-            }
             "globe" -> {
                 p.addCircle(32f, 32f, 26f, Path.Direction.CW)
                 p.addOval(r(21f, 6f, 43f, 58f), Path.Direction.CW)

@@ -79,7 +79,6 @@ class VrMenu {
         const val BTN_BAR_CLOSE = 29     // 收起工具列
         const val BTN_FAV_MORE = 30      // 我的最愛:下一組
         const val BTN_FAV_RETURN = 31    // 我的最愛:回到工具列
-        const val BTN_HAND = 32          // VR180:手開 / 手關(開鏡頭用手操作)
         const val FAV = 400              // 我的最愛第 i 個(這一組內)= FAV + i
         const val FAV_PER_PAGE = 10      // 一組 10 個 + 「更多」+「返回」= 3 排 × 4 格
         private val LABELS = arrayOf("坐姿", "音量－", "音量＋", "快進10秒", "模式", "置中", "設定",
@@ -149,7 +148,6 @@ class VrMenu {
     var favPage = false        // VR 網頁:我的最愛清單
     var favNames: List<String> = emptyList()   // 全部我的最愛的名稱
     var favStart = 0           // 這一組從第幾個開始
-    var handOn = false         // 「手開」:正在用鏡頭偵測手
     /** 只用拍盒子兩下點選、紅點跟著頭直接在面板上移動的頁面 */
     val knockPage get() = endPage || webBar || favPage
     fun favCount() = (favNames.size - favStart).coerceIn(0, FAV_PER_PAGE)
@@ -260,7 +258,6 @@ class VrMenu {
         BTN_WALK_AUTO -> if (walking) "stop" else "walk"
         BTN_WALK_HOME -> "pin"
         BTN_WEB -> "globe"
-        BTN_HAND -> "hand"
         else -> null
     }
 
@@ -471,8 +468,7 @@ class VrMenu {
                 BTN_FLY_PAUSE -> if (flyPaused) "繼續" else "暫停"
                 BTN_FLY_LAND -> if (flyLanded) "起飛" else "降落"
                 BTN_WALK_AUTO -> if (walking) "停止" else "自動走"
-                BTN_HAND -> if (handOn) "手關" else "手開"
-                else -> LABELS.getOrElse(id) { "" }
+                else -> LABELS[id]
             }
             drawButton(c, ROW_L + i * bw + 6, btnTop + 8, ROW_L + (i + 1) * bw - 6, btnBottom - 8,
                 hover == id || popup == id, if (hover == id) dwell else 0f, label, iconFor(id),
