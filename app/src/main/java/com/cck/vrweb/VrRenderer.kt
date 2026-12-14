@@ -435,6 +435,11 @@ class VrRenderer(
 
     // 用手操作:發光手(主執行緒畫好,下一格上傳);大小和疊加層(網頁畫面範圍)同比例
     @Volatile var showHand = false
+    /**
+     * 用手操作(手開)時,發光手、面板、紅點一起放在手臂伸出去的距離:兩眼各往中間轉的角度(弧度);0 = 不用。
+     * 兩眼同一個位置 = 無限遠,擋在影片前面會變雙影(使用者回報)
+     */
+    @Volatile var handNear = 0f
     private var handTex = 0
     private var handBitmap: Bitmap? = null
     private var handDirty = false
@@ -844,7 +849,12 @@ class VrRenderer(
             // 面板距離:左眼往右、右眼往左移 = 面板看起來較近
             // 只有紅點(沒有面板)時放在和網頁同一個距離,才會「貼」在網頁上;
             // 置中倒數和面板用同一個距離(面板看起來不會雙影,倒數也就不會)
-            val ocx = cx - side * (if (showPanel || showHud) panelDepth else 0f) * eyeW
+            val near = handNear
+            val depthPx = if (near > 0f) {
+                // 角度 → 單眼畫面的像素(單眼水平視野 fovDeg)
+                (tan(near.toDouble()) / (2 * tan(Math.toRadians(fovDeg / 2.0))) * eyeW).toFloat()
+            } else (if (showPanel || showHud) panelDepth else 0f) * eyeW
+            val ocx = cx - side * depthPx
             GLES20.glViewport((ocx - r[2] / 2f).toInt(), (cy - r[3] / 2f).toInt(), r[2].toInt(), r[3].toInt())
             drawOverlay()
         }

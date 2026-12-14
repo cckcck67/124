@@ -72,6 +72,8 @@ class MainActivity : Activity(), SensorEventListener {
         const val HAND_REACH = 0.8f
         const val HAND_SCALE = 0.48f     // 手的大小(鏡頭畫面高度 1 = 疊加層高度的幾倍;使用者說 0.6 的 0.8 倍)
         const val HAND_SHOW_MS = 300L    // 多久沒看到手就回到用頭操作
+        // 手開時發光手 / 面板 / 紅點的距離:約 0.6 公尺(每隻眼往中間轉 = 半個瞳距 0.0315 公尺 ÷ 0.6 公尺 = 0.0525 弧度)
+        const val HAND_NEAR = 0.0525f
         const val FLIGHT_URL = WebPresentation.APP_ORIGIN + "/assets/flight.html"
 
         // 目前的功能畫面
@@ -544,6 +546,8 @@ class MainActivity : Activity(), SensorEventListener {
                 checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED
         if (want && handTracker == null) {
             handTracker = HandTracker(this) { f -> onHandFrame(f) }.also { it.start() }
+            renderer.handNear = HAND_NEAR
+            redraw()
         } else if (!want && handTracker != null) stopHandTracking()
     }
 
@@ -576,7 +580,9 @@ class MainActivity : Activity(), SensorEventListener {
         handTracker = null
         handSeenAt = 0L
         handRefSet = false
-        if (renderer.showHand) { renderer.showHand = false; redraw() }
+        renderer.handNear = 0f
+        renderer.showHand = false
+        redraw()
     }
 
     /** 最近看得到手:面板的紅點跟著手,不跟著頭 */

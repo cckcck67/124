@@ -133,6 +133,7 @@
   - **面板按鈕「手開 / 手關」**(`VrMenu.BTN_HAND`,只在 VR180,放在「置中」前面,`refreshHandButton`):按「手開」才開鏡頭持續偵測(面板收起也繼續),按「手關」關;離開 VR / 換模式 / VR 檢測自動關(`menu.handOn` 不存檔)。設定頁的開關已拿掉;沒有相機權限時 VR 中提示去「手勢測試」允許
 - 面板打開且 0.3 秒內看過手(`handActive`)→ 紅點跟著手(menuStep 不再用頭移動紅點)。捏 = 按捏之前 0.1 秒紅點位置的按鈕(`cursorBefore` → `handClick`);面板沒開時捏不做事
 - 原生 MediaPipe `com.google.mediapipe:tasks-vision:0.10.14`(Google Maven;雲端開發環境連不到 dl.google.com,本機只能用替身類別檢查,真正編譯靠 CI)。模型 `assets/hand_landmarker.task` 由 build.yml 下載(.gitignore),手勢測試頁也用。CPU、最多每秒約 20 次;鏡頭 640×480 YUV 縮一半轉 ARGB;`abiFilters` = arm64-v8a、armeabi-v7a;APK 約 33MB
+- **距離**(2.0.162,使用者回報「手變成雙影」):疊加層兩眼同位置 = 無限遠,擋在 VR180 影片前面會雙影 → 手開時 `renderer.handNear = HAND_NEAR`(0.0525 弧度 ≈ 0.6 公尺),發光手、面板、紅點一起往中間移(`VrRenderer` 疊加層 `depthPx`,用 fovDeg 換算像素;取代面板距離設定);手關回到原本的面板距離
 - 尚未實機驗證:扣掉頭的轉動準不準(方向正負、40 毫秒延遲)、範圍 0.8 好不好用
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
