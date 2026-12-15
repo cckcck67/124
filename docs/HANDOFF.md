@@ -35,6 +35,7 @@
 | `Updater.kt` | 自動更新(下載 APK,用系統安裝畫面安裝) |
 | `app/src/main/assets/flight.html` | 空中遊覽:Google 3D 地圖飛行、地圖選點、降落街景、散步、VR 轉向邏輯 |
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
+| `HeadFilter.kt` | 頭部方向修正:陀螺儀漂移校正、轉頭延遲預測(`HeadFilterTest` 自動測試) |
 | `tools/check_pages.py` | CI 檢查內建網頁的 JS 語法 |
 
 ## 4. 目前主要行為與參數(調整時改這些地方)
@@ -95,6 +96,12 @@
 **擋廣告**(`AdBlock.kt`,prefs `adBlock` 預設開,YouTube 不處理)
 - `shouldInterceptRequest` 擋廣告網域(清單在 `AdBlock.HOSTS`,網友回報擋不到時加網域);`shouldOverrideUrlLoading` 擋跳到廣告網站
 - 每個網頁和框架一開始注入 `AdBlock.SCRIPT`:`window.open` 失效、藏浮動小框(影片播放中不掃)、每 1.5 秒找「跳過廣告」按鈕點下;主畫面另由 App 用真的點擊按(`tapSkipButton`)
+
+**漂移校正 / 轉頭延遲預測**(`HeadFilter`,2.0.168;參考 sinnoken/cardboard-vr180)
+- 頭部方向用「遊戲用旋轉向量」(沒有指南針,左右會慢慢飄)。`onSensorChanged` 先經過 `headFilter.apply(旋轉向量, 時間, headDrifts)` 再算旋轉矩陣;`headDrifts` = 用的是 GAME_ROTATION_VECTOR(備用的 ROTATION_VECTOR 有指南針、不補)
+- 漂移校正:設定「陀螺儀漂移校正」→ 手機螢幕朝上平放,等 2 秒、量 15 秒 `HeadFilter.yaw`(手機 Y 軸的水平方位)的變化,存 prefs `gyroDrift`(弧度 / 秒);手機沒平放 / 被碰到(陀螺儀 > 0.05 弧度 / 秒)要重量。看的時候 `corr += driftRate × 經過時間`,繞世界垂直軸轉回去
+- 延遲預測:多登記 TYPE_GYROSCOPE,`onGyro` 平滑轉速;`q ⊗ 轉(轉速 × predictMs)`。設定「轉頭延遲預測」關 / 低 20 / **中 35(預設)**/ 高 50 毫秒(prefs `predict` = 0~3)。轉頭拖在後面 → 調高;停下衝過頭 → 調低
+- 四元數方向弄反會更晃:`HeadFilterTest` 檢查漂移補回來、預測方向
 
 **影片在嵌入框架(iframe)/ 影子元件裡**(`WebPresentation.VIDEO_AGENT`,2.0.167):使用者回報有網站(黃果短劇 duanju.one)面板沒有進度條、快進 10 秒沒用、拍兩下會叫出網站自己的按鈕列(= 找不到影片、改成點畫面中央)。evaluateJavascript 只跑在最外層,播放器在別的網域的框架裡就找不到 `<video>`
 - 每個網頁和框架一開始放 `VIDEO_AGENT`(addDocumentStartJavaScript,全部網域):`__vrFind()` 也找影子元件(沒有一般 video 時每 5 秒掃一次);框架裡有影片就每秒 postMessage 給最外層(秒數、長度、暫停、大小),收到指令(toggle / play / pause / seekBy / seekTo / speed)就照做、馬上再回報;最外層記住播放中 / 最大的那個框架,`__vrKid()`(3 秒內的回報)、`__vrSend()`

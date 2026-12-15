@@ -85,6 +85,11 @@ class MainActivity : Activity(), SensorEventListener {
         val KNOCK_NAMES = arrayOf("高(輕拍就有反應)", "中", "低(要拍用力一點)")
 
         const val SENSOR_PERIOD_US = 10_000   // 頭部感應器約每秒 100 次,在背景執行緒處理
+        // 轉頭延遲預測(設定頁):關 / 低 / 中 / 高,往前推算幾毫秒
+        val PREDICT_NAMES = arrayOf("關", "低(20 毫秒)", "中(35 毫秒,建議)", "高(50 毫秒)")
+        val PREDICT_MS = floatArrayOf(0f, 20f, 35f, 50f)
+        const val DRIFT_SETTLE_MS = 2000L     // 漂移校正:放好後先等 2 秒再量
+        const val DRIFT_MEASURE_MS = 15000L   //           量 15 秒
 
         // 低頭控制面板(單位:弧度,以水平線為準)
         // 叫出面板的角度(弧度,相對於正前方)
@@ -158,6 +163,8 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var reverseLandscape = false
     // 參考方向(右、上、前):VR180 的影片方向,以及判斷「低頭」的基準。
     // 進入 VR 時 = 水平面、目前面向;置中後 = 當時頭的完整方向(可躺著看)
+    private val headFilter = HeadFilter()   // 漂移校正 + 轉頭延遲預測
+    @Volatile private var headDrifts = true // 用的是會飄的「遊戲用旋轉向量」(沒有指南針)
     private val refR = FloatArray(3)
     private val refU = FloatArray(3)
     private val refF = FloatArray(3)
@@ -475,6 +482,9 @@ class MainActivity : Activity(), SensorEventListener {
             addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
+            addRow(settingRow("轉頭延遲預測(轉頭時畫面不拖在後面):" +
+                    PREDICT_NAMES[prefs.getInt("predict", 2).coerceIn(0, 3)]) { choosePredict() })
+            addRow(settingRow("陀螺儀漂移校正(看久了畫面慢慢歪掉):" + driftText()) { startDriftCalib() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
             addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
@@ -491,6 +501,140 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private var subScreen = false   // 設定 / 我的影片(從首頁打開)
+
+    // ---------------- 漂移校正 / 轉頭延遲預測 ----------------
+
+    private fun applyHeadFilter() {
+        headFilter.driftRate = prefs.getFloat("gyroDrift", 0f)
+        headFilter.predictMs = PREDICT_MS[prefs.getInt("predict", 2).coerceIn(0, 3)]
+    }
+
+    /** 漂移速度換成「每分鐘幾度」 */
+    private fun driftDegPerMin(rate: Float) = Math.toDegrees(rate * 60.0)
+
+    private fun driftText(): String {
+        if (!prefs.contains("gyroDrift")) return "尚未校正"
+        val d = driftDegPerMin(prefs.getFloat("gyroDrift", 0f))
+        return "每分鐘補 %.1f 度,可重新校正".format(abs(d))
+    }
+
+    private fun choosePredict() {
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("轉頭延遲預測")
+            .setSingleChoiceItems(PREDICT_NAMES, prefs.getInt("predict", 2).coerceIn(0, 3)) { d, i ->
+                prefs.edit().putInt("predict", i).apply()
+                applyHeadFilter()
+                d.dismiss()
+                toast("轉頭時畫面還是拖在後面 → 調高;停下時畫面衝過頭、晃一下 → 調低")
+                showSettings()
+            }
+            .create()
+        dlg.setOnDismissListener { hideSystemBars() }
+        dlg.show()
+    }
+
+    /**
+     * 陀螺儀漂移校正:手機平放 15 秒不要碰,量出左右方向每秒飄多少,存起來(prefs gyroDrift,弧度 / 秒),
+     * 看 VR 時以反方向慢慢補回去(HeadFilter)
+     */
+    private fun startDriftCalib() {
+        val rv = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        if (rv == null) { toast("這支手機的方向感應器不會飄,不需要校正"); return }
+        val gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val msg = TextView(this).apply {
+            textSize = 18f
+            setTextColor(Hud.TEXT)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+            text = "把手機螢幕朝上、平放在桌上,放好後不要碰它。\n\n準備中…"
+        }
+        val q = FloatArray(4)
+        var start = 0L            // 開始量的時間(放好 2 秒後)
+        var yPrev = 0f; var unwrapped = 0.0
+        var maxSpin = 0f          // 量的時候最大的轉速(有沒有被碰到)
+        var notFlat = false
+        var lastYawNs = 0L; var startNs = 0L
+        val began = SystemClock.uptimeMillis()
+        lateinit var dlg: AlertDialog
+        var done = false
+        val listener = object : android.hardware.SensorEventListener {
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            override fun onSensorChanged(e: SensorEvent) {
+                if (done) return
+                val now = SystemClock.uptimeMillis()
+                if (now - began < DRIFT_SETTLE_MS) return
+                if (e.sensor.type == Sensor.TYPE_GYROSCOPE) {
+                    val w = kotlin.math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+                    if (w > maxSpin) maxSpin = w
+                    return
+                }
+                HeadFilter.fromVector(e.values, q)
+                // 手機 Z 軸(螢幕朝外)要朝上 = 平放
+                if (1f - 2f * (q[0] * q[0] + q[1] * q[1]) < 0.9f) notFlat = true
+                val y = HeadFilter.yaw(q)
+                if (start == 0L) { start = now; startNs = e.timestamp; yPrev = y; unwrapped = 0.0 }
+                var d = (y - yPrev).toDouble()
+                if (d > PI) d -= 2 * PI
+                if (d < -PI) d += 2 * PI
+                unwrapped += d
+                yPrev = y
+                lastYawNs = e.timestamp
+            }
+        }
+        rv.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        gyro?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_GAME) }
+        fun finish(save: Boolean) {
+            if (done) return
+            done = true
+            sensorManager.unregisterListener(listener)
+            if (!save) return
+            val secs = (lastYawNs - startNs) / 1e9
+            when {
+                notFlat -> toast("手機沒有平放(螢幕要朝上),請重新校正")
+                maxSpin > 0.05f -> toast("量的時候手機被碰到了,請重新校正")
+                secs < 10 -> toast("量的時間不夠,請重新校正")
+                else -> {
+                    val rate = (unwrapped / secs).toFloat()
+                    prefs.edit().putFloat("gyroDrift", rate).apply()
+                    applyHeadFilter()
+                    val deg = abs(driftDegPerMin(rate))
+                    AlertDialog.Builder(this)
+                        .setTitle("漂移校正完成")
+                        .setMessage(if (deg < 0.1) "這支手機幾乎不會飄(每分鐘 %.2f 度)。".format(deg)
+                            else "每分鐘會飄 %.1f 度,看 VR 時會自動補回來。\n\n手機很燙或換季時,可以再校正一次。".format(deg))
+                        .setPositiveButton("好", null)
+                        .create().apply { setOnDismissListener { hideSystemBars() } }.show()
+                }
+            }
+            if (subScreen && screen == SCREEN_HOME) showSettings()
+        }
+        dlg = AlertDialog.Builder(this)
+            .setTitle("陀螺儀漂移校正")
+            .setView(msg)
+            .setNegativeButton("取消") { _, _ -> finish(false) }
+            .setCancelable(false)
+            .create()
+        dlg.setOnDismissListener { finish(false); hideSystemBars() }
+        dlg.show()
+        val tick = object : Runnable {
+            override fun run() {
+                if (done || !dlg.isShowing) return
+                val el = SystemClock.uptimeMillis() - began
+                if (el < DRIFT_SETTLE_MS) {
+                    msg.text = "把手機螢幕朝上、平放在桌上,放好後不要碰它。\n\n準備中…"
+                } else {
+                    val left = ((DRIFT_SETTLE_MS + DRIFT_MEASURE_MS - el) / 1000).coerceAtLeast(0)
+                    msg.text = "量測中,請不要碰手機…\n\n還有 $left 秒"
+                }
+                if (el >= DRIFT_SETTLE_MS + DRIFT_MEASURE_MS) {
+                    finish(true)
+                    dlg.dismiss()
+                    return
+                }
+                handler.postDelayed(this, 250)
+            }
+        }
+        handler.post(tick)
+    }
 
     // ---------------- 閃退紀錄 ----------------
 
@@ -2043,8 +2187,13 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         if (!vrMode) return
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) { detectKnock(event); return }
+        if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
+            headFilter.onGyro(event.values[0], event.values[1], event.values[2], event.timestamp)
+            return
+        }
         val r = rot
-        SensorManager.getRotationMatrixFromVector(r, event.values)
+        // 漂移校正 + 轉頭延遲預測後的方向
+        SensorManager.getRotationMatrixFromVector(r, headFilter.apply(event.values, event.timestamp, headDrifts))
         // 手機裝置座標軸在世界座標(東、北、上)中的方向
         val xw0 = r[0]; val xw1 = r[3]; val xw2 = r[6]
         val yw0 = r[1]; val yw1 = r[4]; val yw2 = r[7]
@@ -3080,6 +3229,12 @@ class MainActivity : Activity(), SensorEventListener {
         val t = HandlerThread("VR-Sensor").also { it.start() }
         sensorThread = t
         s?.let { sensorManager.registerListener(this, it, SENSOR_PERIOD_US, Handler(t.looper)) }
+        headDrifts = s?.type == Sensor.TYPE_GAME_ROTATION_VECTOR
+        applyHeadFilter()
+        // 陀螺儀:轉頭延遲預測要知道現在轉多快
+        sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
+            sensorManager.registerListener(this, it, SENSOR_PERIOD_US, Handler(t.looper))
+        }
         // 加速度:偵測快速拍盒子兩下(要取樣快一點才抓得到短短的尖峰)
         sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
             sensorManager.registerListener(this, it, 5_000, Handler(t.looper))
