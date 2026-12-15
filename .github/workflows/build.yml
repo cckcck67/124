@@ -27,6 +27,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Download sherpa-onnx (offline voice for the cinema companion)
+        run: mkdir -p app/libs && curl -fsSL --retry 3 -o app/libs/sherpa-onnx-2.0.4.aar https://huggingface.co/csukuangfj2/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-2.0.4.aar
       - name: Check built-in pages (HTML structure and script syntax)
         run: python3 tools/check_pages.py
       - name: Startup test (must pass before publishing)

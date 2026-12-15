@@ -35,6 +35,7 @@
 | `Updater.kt` | 自動更新(下載 APK,用系統安裝畫面安裝) |
 | `app/src/main/assets/flight.html` | 空中遊覽:Google 3D 地圖飛行、地圖選點、降落街景、散步、VR 轉向邏輯 |
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
+| `OfflineVoice.kt` | 小慧的離線聲音:sherpa-onnx + MeloTTS 中文,第一次用時下載模型 |
 | `HeadFilter.kt` | 頭部方向修正:陀螺儀漂移校正、轉頭延遲預測(`HeadFilterTest` 自動測試) |
 | `tools/check_pages.py` | CI 檢查內建網頁的 JS 語法 |
 
@@ -130,6 +131,12 @@
 - 說話時影片音量用 JS 設 `video.volume` 0.2,說完回 1.0
 - 只告訴她影片標題和播放時間,**不送畫面**(使用者擔心免費額度)
 - 使用者 2026-12 說「先暫定這樣,告一段落」:等他實際用一陣子再回報(位置、聲音、雜音)
+- **2026-12-15 改版**(使用者:Gemini 語音太慢、不要字幕、拍兩下開始聽時要有提示):
+  - 聲音預設 **離線女聲**(`OfflineVoice`:sherpa-onnx 2.0.4 + MeloTTS 中文 `csukuangfj/vits-melo-tts-zh_en` 的 model.int8.onnx,約 60MB,第一次用時從 huggingface.co 下載到 `filesDir/tts/melo`,之後不用網路;下載好之前用手機語音)。Gemini 的 6 個聲音仍可選(`CinemaMate.VOICES` 第一個是 `offline`,prefs `gfVoice` 預設 offline)
+  - sherpa-onnx AAR 由 build.yml 從 huggingface.co(csukuangfj2/sherpa-onnx-libs)下載到 `app/libs`(.gitignore);`abiFilters` arm64-v8a、armeabi-v7a。雲端開發環境可以讀 huggingface.co 的 API / 小檔,但大檔在 us.aws.cdn.hf.co 被擋 → 本機只用 sherpa-onnx 原始碼的 `kotlin-api/Tts.kt` 當替身檢查編譯
+  - 字幕不畫了(`SHOW_CAPTION = false`,程式留著)。狀態 `onState`:聽你說話 = 震一下 + 畫面中央紅色麥克風(`drawCompIcon`)、想 = 三個點、說話 / 沒事 = 收起;非看不可的訊息(沒有金鑰、下載聲音)用 `notice` → 畫面中央短暫文字
+  - 語音辨識先用手機離線辨識(`EXTRA_PREFER_OFFLINE`);沒有中文離線語言包 / 網路類錯誤(12、13、2、4)→ 記住 prefs `asrOnline` 改線上
+  - 回答內容還是 Gemini 想(手機跑不動中文大模型),約 3 秒
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 

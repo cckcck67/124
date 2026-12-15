@@ -24,7 +24,9 @@ import kotlin.math.sqrt
 
 /**
  * 電影院陪看:小慧(女朋友)坐在左邊座位陪你看影片。
- * 看向她拍兩下 = 跟她說話;她的回答用 Gemini(免費方案)想、Gemini 語音唸(失敗改用手機語音)。
+ * 看向她拍兩下 = 跟她說話;她的回答用 Gemini(免費方案)想,聲音預設用手機上的離線語音(OfflineVoice,快、不用網路;
+ * 使用者說 Gemini 語音太慢),也可以選 Gemini 的聲音。不顯示字幕(使用者說要抬頭找字不方便),
+ * 改成狀態圖示:聽你說話 / 想 由 MainActivity 畫在畫面中央(onState)。
  * 她說話和你說話時,影片音量自動調小。圖片可以從相簿換(多張輪流 = 換姿勢)。
  */
 class CinemaMate(
@@ -38,17 +40,30 @@ class CinemaMate(
     private val cancelListen: () -> Unit,
     /** 手機內建語音(Gemini 語音不能用時);唸完呼叫 done */
     private val nativeSay: (String, () -> Unit) -> Unit,
+    /** 狀態:STATE_IDLE / LISTEN / THINK / SPEAK(MainActivity 顯示圖示、震動) */
+    private val onState: (Int) -> Unit = {},
+    /** 一定要讓使用者知道的事(沒有金鑰、網路錯誤、下載聲音):畫面中央短暫顯示 */
+    private val notice: (String) -> Unit = {},
 ) {
     companion object {
         private const val API = "https://generativelanguage.googleapis.com/v1beta/"
         private const val MORE_MS = 2500L           // 說話停頓多久算說完(網頁版一樣)
         private const val POSE_MS = 25_000L         // 多久換一個姿勢
         private const val DUCK = 0.2                // 說話時影片音量
-        val VOICES = arrayOf("Leda", "Aoede", "Kore", "Zephyr", "Despina", "Callirrhoe")
+        const val OFFLINE = "offline"
+        val VOICES = arrayOf(OFFLINE, "Leda", "Aoede", "Kore", "Zephyr", "Despina", "Callirrhoe")
+        /** 設定頁顯示的聲音名稱 */
+        fun voiceLabel(v: String) = if (v == OFFLINE) "離線女聲(快、不用網路,建議)" else "Gemini $v(要網路,較慢)"
+        const val STATE_IDLE = 0
+        const val STATE_LISTEN = 1
+        const val STATE_THINK = 2
+        const val STATE_SPEAK = 3
+        private const val SHOW_CAPTION = false   // 字幕先關掉(程式留著,之後要開回來改這裡)
         fun photoDir(ctx: Context) = File(ctx.filesDir, "companion")
     }
 
     private val main = Handler(Looper.getMainLooper())
+    val offline = OfflineVoice(ctx)
     private val io = Executors.newSingleThreadExecutor()
 
     val enabled get() = prefs.getBoolean("compOn", true)
@@ -124,7 +139,7 @@ class CinemaMate(
                 val w = img.width * s; val h = img.height * s
                 c.drawBitmap(img, null, RectF((W - w) / 2, 1000f - h, (W + w) / 2, 1000f), Paint(Paint.FILTER_BITMAP_FLAG))
             }
-            if (caption.isNotEmpty()) {
+            if (SHOW_CAPTION && caption.isNotEmpty()) {
                 val lines = wrap(caption, W - 40).takeLast(4)
                 val bottom = 196f
                 val top = bottom - 22 - lines.size * 46f
@@ -186,10 +201,11 @@ class CinemaMate(
     fun talk() {
         if (speaking) { stopSpeaking(); return }
         if (listening || busy) return
-        if (key().isBlank()) { setCaption("請先到 App 設定輸入 Gemini 金鑰"); return }
+        if (key().isBlank()) { notice("請先到設定輸入 Gemini 金鑰"); return }
         listening = true; heard = ""
         duck()
         setCaption("🎤 哥,你說…", 0xFFB8F0FF.toInt())
+        onState(STATE_LISTEN)
         startListen()
     }
 
@@ -215,6 +231,7 @@ class CinemaMate(
         if (heard.isNotEmpty()) { send(); return }
         listening = false
         setCaption("")
+        onState(STATE_IDLE)
         unduckSoon()
     }
 
@@ -222,7 +239,8 @@ class CinemaMate(
         main.removeCallbacks(sendNow)
         listening = false
         val t = heard.trim(); heard = ""
-        if (t.isEmpty()) { setCaption(""); unduckSoon(); return }
+        if (t.isEmpty()) { setCaption(""); onState(STATE_IDLE); unduckSoon(); return }
+        onState(STATE_THINK)
         ask(t)
     }
 
@@ -244,7 +262,12 @@ class CinemaMate(
                 val reply = try { gemini(userText, title, sec) } catch (e: Exception) { null }
                 main.post {
                     busy = false
-                    if (reply == null) { setCaption(lastError); unduckSoon(); return@post }
+                    if (reply == null) {
+                        onState(STATE_IDLE)
+                        notice(lastError.ifBlank { "小慧沒有回應,請再試一次" })
+                        unduckSoon()
+                        return@post
+                    }
                     say(reply)
                 }
             }
@@ -389,11 +412,14 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         if (!fromPreview) duck()
         setCaption(reply)
         if (photos.size > 1) { poseIdx = (poseIdx + 1) % photos.size; redraw() }
+        val useOffline = voice() == OFFLINE
+        if (useOffline && !offline.ready()) downloadVoice()
         io.execute {
-            val pcm = try { synth(reply) } catch (e: Exception) { null }
+            val pcm = try { if (useOffline) offline.synth(reply) else synth(reply) } catch (e: Throwable) { null }
             main.post {
                 if (!speaking) return@post
-                if (pcm == null) { setCaption("$reply\n(這句是手機語音)"); nativeSay(reply) { main.post { finishSpeaking() } }; return@post }
+                onState(STATE_SPEAK)
+                if (pcm == null) { nativeSay(reply) { main.post { finishSpeaking() } }; return@post }
                 val (data, rate) = pcm
                 try {
                     val t = AudioTrack.Builder()
@@ -462,6 +488,7 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         track = null
         if (!speaking) return
         speaking = false
+        onState(STATE_IDLE)
         unduckSoon()
         main.postDelayed({ if (!speaking && !listening) setCaption("") }, 6000)
     }
@@ -475,6 +502,7 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         if (speaking) finishSpeaking()
         main.removeCallbacks(restoreVolume)
         caption = ""
+        onState(STATE_IDLE)
     }
 
     // ---------------- 換圖片(從相簿) ----------------
@@ -525,11 +553,25 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         b.setHasAlpha(true)
     }
 
-    fun voice() = prefs.getString("gfVoice", VOICES[0]) ?: VOICES[0]
+    fun voice() = prefs.getString("gfVoice", OFFLINE) ?: OFFLINE
+
+    /** 第一次用離線聲音:背景下載模型(約 60MB);下載好之前先用手機語音 */
+    fun downloadVoice() {
+        if (offline.ready() || offline.downloading) return
+        notice("下載小慧的聲音(約 ${OfflineVoice.TOTAL_MB}MB),好了就會換成新聲音")
+        offline.download(progress = {}) { ok ->
+            main.post { notice(if (ok) "小慧的新聲音下載好了" else "小慧的聲音下載失敗,請確認網路後再試") }
+        }
+    }
 
     /** 換聲音後試聽一句 */
     fun preview(v: String) {
         prefs.edit().putString("gfVoice", v).apply()
+        if (v == OFFLINE) {
+            if (!offline.ready()) { downloadVoice(); return }
+            if (!speaking) say("哥,我是小慧,這個聲音你喜歡嗎?", fromPreview = true)
+            return
+        }
         if (key().isBlank()) return
         io.execute {
             try { pickModels() } catch (e: Exception) {}

@@ -478,7 +478,7 @@ class MainActivity : Activity(), SensorEventListener {
                 showSettings()
             })
             addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
-            addRow(settingRow("小慧的聲音:" + companion.voice() + "(點一下選擇、試聽)") { chooseCompanionVoice() })
+            addRow(settingRow("小慧的聲音:" + CinemaMate.voiceLabel(companion.voice()) + "(點一下選擇、試聽)") { chooseCompanionVoice() })
             addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
@@ -1259,12 +1259,22 @@ class MainActivity : Activity(), SensorEventListener {
             override fun onResults(b: Bundle?) {
                 heardText(first(b), true)
             }
-            override fun onError(error: Int) { listenEnd("e$error") }
+            override fun onError(error: Int) {
+                // 離線辨識沒有中文語言包(12 / 13)或網路類錯誤:改用線上辨識,記住下次直接用線上
+                if (!prefs.getBoolean("asrOnline", false) && error in intArrayOf(12, 13, 2, 4)) {
+                    prefs.edit().putBoolean("asrOnline", true).apply()
+                    handler.post { startListening() }
+                    return
+                }
+                listenEnd("e$error")
+            }
         })
         val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-TW")
             .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // 先用手機上的離線辨識(快、不用網路);沒有中文語言包時 onError 改線上
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, !prefs.getBoolean("asrOnline", false))
             // 說話停頓久一點才算說完(有些手機的語音辨識會照做;網頁另外會再等 2.5 秒接著聽)
             .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
             .putExtra(android.speech.RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
@@ -1328,7 +1338,9 @@ class MainActivity : Activity(), SensorEventListener {
             runJs = { js, cb -> val p = presentation; if (p == null) cb?.invoke(null) else p.run(js) { r -> cb?.invoke(r) } },
             startListen = { handler.post { startListening() } },
             cancelListen = { handler.post { recognizer?.cancel() } },
-            nativeSay = { text, done -> compSaid = done; speak(text, "comp") })
+            nativeSay = { text, done -> compSaid = done; speak(text, "comp") },
+            onState = { st -> handler.post { showCompState(st) } },
+            notice = { msg -> handler.post { compNotice(msg) } })
     }
 
     /** 電影院模式(看網頁影片 / 我的影片)且在 VR 中:顯示陪看的小慧 */
@@ -1340,9 +1352,10 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun chooseCompanionVoice() {
         val vs = CinemaMate.VOICES
+        val labels = vs.map { CinemaMate.voiceLabel(it) }.toTypedArray()
         val d2 = AlertDialog.Builder(this)
             .setTitle("小慧的聲音(選了會唸一句試聽)")
-            .setSingleChoiceItems(vs, vs.indexOf(companion.voice()).coerceAtLeast(0)) { d, k ->
+            .setSingleChoiceItems(labels, vs.indexOf(companion.voice()).coerceAtLeast(0)) { d, k ->
                 companion.preview(vs[k])
                 d.dismiss()
                 showSettings()
@@ -2950,6 +2963,70 @@ class MainActivity : Activity(), SensorEventListener {
         }
         renderer.showHud = true
         if (hideAfter > 0) handler.postDelayed(hideMsg, hideAfter)
+    }
+
+    // ---------------- 小慧的狀態圖示(不顯示字幕,改成畫面中央的圖示) ----------------
+    private val compPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    /** 聽你說話:震一下 + 麥克風圖示;想回答:三個點;說話 / 沒事:收起 */
+    private fun showCompState(st: Int) {
+        if (!vrMode) return
+        when (st) {
+            CinemaMate.STATE_LISTEN -> {
+                try {
+                    @Suppress("DEPRECATION")
+                    (getSystemService(VIBRATOR_SERVICE) as android.os.Vibrator)
+                        .vibrate(android.os.VibrationEffect.createOneShot(60, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                } catch (e: Exception) {}
+                drawCompIcon(true)
+            }
+            CinemaMate.STATE_THINK -> drawCompIcon(false)
+            else -> if (compIconShown) { compIconShown = false; hideMessage() }
+        }
+    }
+    private var compIconShown = false
+
+    private fun drawCompIcon(mic: Boolean) {
+        handler.removeCallbacks(hideMsg)
+        compIconShown = true
+        renderer.updateHud { b ->
+            b.eraseColor(0)
+            val c = Canvas(b)
+            val h = VrRenderer.HUD.toFloat()
+            val p = compPaint
+            p.style = android.graphics.Paint.Style.FILL
+            p.color = 0xCC000000.toInt()
+            c.drawCircle(h / 2, h / 2, h / 2 - 4, p)
+            if (mic) {
+                // 紅色麥克風 = 正在聽你說話
+                p.color = 0xFFFF5A5A.toInt()
+                c.drawRoundRect(android.graphics.RectF(h * 0.40f, h * 0.20f, h * 0.60f, h * 0.56f), h * 0.1f, h * 0.1f, p)
+                p.style = android.graphics.Paint.Style.STROKE
+                p.strokeWidth = h * 0.045f
+                p.strokeCap = android.graphics.Paint.Cap.ROUND
+                c.drawArc(android.graphics.RectF(h * 0.32f, h * 0.30f, h * 0.68f, h * 0.66f), 0f, 180f, false, p)
+                c.drawLine(h / 2, h * 0.66f, h / 2, h * 0.76f, p)
+                c.drawLine(h * 0.40f, h * 0.78f, h * 0.60f, h * 0.78f, p)
+                p.color = 0x88FF5A5A.toInt()
+                p.strokeWidth = h * 0.02f
+                c.drawCircle(h / 2, h / 2, h / 2 - 10, p)
+            } else {
+                // 三個點 = 小慧在想
+                p.color = 0xFFA8DCFF.toInt()
+                for (k in -1..1) c.drawCircle(h / 2 + k * h * 0.17f, h / 2, h * 0.06f, p)
+            }
+        }
+        renderer.showHud = true
+        redraw()
+    }
+
+    /** 小慧一定要讓你知道的事(沒有金鑰、下載聲音…):VR 中畫面中央短暫顯示,2D 用 toast */
+    private fun compNotice(msg: String) {
+        if (!vrMode) { toast(msg); return }
+        compIconShown = false
+        val cut = msg.indexOfFirst { it == ',' || it == '\uFF0C' }   // 逗號後面放第二行
+        if (cut in 3 until msg.length - 1) showMessage(msg.substring(0, cut), msg.substring(cut + 1).trim(), 4000)
+        else showMessage(msg, "", 4000)
     }
 
     private fun hideMessage() {
