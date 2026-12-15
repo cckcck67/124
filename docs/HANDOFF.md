@@ -166,7 +166,17 @@
 - **藍牙遊戲手把**:使用者說可以買(建議支援 Android、有搖桿的)。買了之後可加進 App 操作 / 遊戲
 - **VR 小遊戲**:不能玩現成 WebXR 網頁遊戲(WebView 不支援、會和 App 搶陀螺儀);建議在 App 內做(像空中遊覽一樣放首頁):打氣球(建議先做)、找東西、投籃、翻牌,只用轉頭 + 拍兩下(或手把)
 - **去背(單色背景)影片**:使用者的影片是單色背景(綠、灰等)的 AR 用影片。提案:App 即時色鍵去背(看四個角落自動找背景色、邊緣柔化),人物放在黑底或 360 照片場景,位置大小可調(像小慧)。待確認影片是左右 3D 還是平面。使用者更在意「能不能互動」(手勢控制已刪除,互動改考慮藍牙手把)
-- **GitHub 參考**:手勢 MediaPipe、vladmandic/human;3D / 遊戲 three.js、A-Frame、Babylon.js;2D 轉 3D 影片 nagadomi/nunif
+- **GitHub 參考**(2026-12-15 依星數由高往下看 VR / AR / WebXR / 360 / 2D 轉 3D / Cardboard 等主題,挑出對這個 App 有用的;授權:Apache = 可直接拿程式碼,GPL / 沒寫授權 = 只參考做法):
+  - **sinnoken/cardboard-vr180**(沒寫授權,只參考;有繁體中文說明):Android 原生 VR180 + Cardboard 播放器,和這個 App 最像。值得學:藍牙手把對應(標準手把 + MOCUTE-052 單手控制器、按鍵測試頁)、陀螺儀平放 15 秒量漂移再抵銷、轉頭「延遲預測」、鏡片校正 k1 + k2 + 「螢幕到鏡片距離」(方格牆轉頭要像釘在牆上)、信用卡量螢幕尺寸、依檔名關鍵字 / 檔案球面標記 / 2:1 且 ≥3840 寬判斷 VR180、NAS(SMB)播放、每支影片自己的校正
+  - **googlevr/cardboard**(Apache):Cardboard SDK 的鏡片變形模型(k1、k2 多項式 + 鏡片到螢幕距離)、預設眼鏡參數
+  - **DeoVR 的 JSON / deeplink 格式**(deovr.com/app/doc;NeoXR-app/NeoXR 有用):很多 VR 影片網站提供 `deovr://…json` 連結或 JSON 清單(影片網址、畫質、screenType、stereoMode)。攔下這種連結就能用 App 播放器播,比現在解析 deovr.com 網頁通用
+  - **google/spatial-media**(Apache):影片檔裡的 360 / VR180 球面標記規格 →「我的影片」可讀標記自動判斷格式(現在只看比例)
+  - **steren/stereo-img**(Apache,網頁元件):VR180 照片、MPO、JPS、左右 / 上下立體照片、Pixel 深度照片 → 可做「我的照片」
+  - **nagadomi/nunif(iw3)**:電腦上把 2D 影片轉成左右 3D(品質好);**Depth-Anything-V2 / depth-anything.cpp**:深度模型,小米 9 做影片即時轉換太慢,照片可以
+  - **GoogleChrome/omnitone**(Apache):網頁 360 影片的空間音效(聲音跟著轉頭)
+  - **AR 眼鏡**(XREAL 等,NeoXR、pocket-xr、mpv-android-vr):眼鏡接 USB-C 當外接螢幕;**小米 9 的 USB-C 不能輸出畫面,用不了**
+  - **ARCore 6DoF**(ChristophGeske/ARCoreInsideOutTrackingGearVr、blaineam/Afterglow):用鏡頭讓頭前後左右移動也有反應;要盒子有鏡頭開口、會燙,長輩坐著用效益小
+  - 3D / 遊戲:three.js、A-Frame、Babylon.js;WebXR 網頁:immersive-web/webxr-polyfill(用手機感應器 + Cardboard 畫面模擬 WebXR)
 
 ## 8. 開發時的檢查方式
 - 本機沒有完整 Android 編譯環境:用 Kotlin 編譯器檢查能不能編譯。做法:`/opt/gradle-*/lib/kotlin-compiler-embeddable-*.jar`(Gradle 內附)+ Maven 的 `org.robolectric:android-all:11-robolectric-6757853`(repo.maven.apache.org,repo1 可能 429)+ 少量 androidx.webkit 替身檔(WebViewAssetLoader、WebViewFeature、WebViewCompat、ScriptHandler、WebSettingsCompat),`K2JVMCompiler -no-stdlib -cp android-all.jar:kotlin-stdlib.jar` 編 `app/src/main/java/com/cck/vrweb/*.kt`;**CI 是 Kotlin 1.9.24**,本機編譯器是 2.0,要加 `-language-version 1.9` 才抓得到舊版不支援的寫法(例如 LongArray 元素 `+=` Int)
