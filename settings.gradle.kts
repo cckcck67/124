@@ -8,4 +8,3 @@ dependencyResolutionManagement {
 }
 rootProject.name = "VrWebPlayer"
 include(":app")
-include(":chat")

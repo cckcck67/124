@@ -19,7 +19,6 @@
 - **Google 金鑰絕對不能放進 GitHub**:只存在手機的設定(prefs `mapsKey`)
 - **Gemini 金鑰**(電影院陪看用)也一樣:使用者在 App 設定輸入,只存在手機(prefs),不要在對話裡要金鑰
 - 確認 CI:`gh api repos/cckcck67/124/commits/<sha>/check-runs`;發佈版本名:`gh api repos/cckcck67/124/releases/tags/latest --jq .name`
-- `chat/` 資料夾是另一個 App(整人聊天),不是這個專案,不要動
 
 ## 3. 架構與檔案
 網頁 WebView → 私有虛擬螢幕(VirtualDisplay + Presentation,正方形 L×L)→ OpenGL 材質 → 2D 畫一份 / VR 左右各一份
@@ -56,7 +55,7 @@
 - 到新位置先等 3D 地圖成形(`gmp-steadychange`,最多 10 秒)
 
 **藍牙拍照遙控器**(MainActivity「藍牙拍照遙控器」區塊,2.0.181;使用者有 AB Shutter 類兩顆按鈕的,大顆 iOS、小顆 Android)
-- 使用者的遙控器:大顆 = 音量+、小顆 = Enter;一按就送出按下 + 放開(分不出按住);小米 9 上 `InputDevice.isExternal` 是 false(2.0.181 因此完全沒反應、還會調音量)→ 2.0.183 `isRemoteDevice` 改看裝置名稱:不是 `builtInKeys`(gpio / pon / qpnp / touch / fingerprint…)就算遙控器,設定時記下名稱 prefs `remoteName`
+- 使用者的遙控器:大顆 = 音量+、小顆 = Enter;一按就送出按下 + 放開(分不出按住);小米 9 上 `InputDevice.isExternal` 是 false(2.0.181 因此完全沒反應、還會調音量)→ 2.0.186 `isRemoteDevice` 改看裝置名稱:不是 `builtInKeys`(gpio / pon / qpnp / touch / fingerprint…)就算遙控器,設定時記下名稱 prefs `remoteName`
 - `dispatchKeyEvent`:VR 中、`isRemoteDevice`、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔;手機自己的音量鍵照常。沒攔到時 Enter 會讓系統叫出螢幕鍵盤
 - 大顆一下 = `remoteClick`(= 拍盒子兩下 `onBoxDoubleTap`,用按下那一刻的紅點,立即);小顆一下 = `remotePanel`(叫出 / 收起面板;網頁紅點模式叫出網頁工具列,等 0.4 秒看有沒有第二下);**小顆連按兩下 = 置中**。兩顆送同一種:一下點選、兩下面板、三下置中(`REMOTE_TAP_MS` 400)。能真的按住的遙控器:按住 1 秒也置中
 - 遙控器叫出的面板 `menuByButton`:頭抬回來不關,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心
@@ -218,7 +217,7 @@
 ## 8. 開發時的檢查方式
 - 本機沒有完整 Android 編譯環境:用 Kotlin 編譯器檢查能不能編譯。做法:`/opt/gradle-*/lib/kotlin-compiler-embeddable-*.jar`(Gradle 內附)+ Maven 的 `org.robolectric:android-all:11-robolectric-6757853`(repo.maven.apache.org,repo1 可能 429)+ 少量 androidx.webkit 替身檔(WebViewAssetLoader、WebViewFeature、WebViewCompat、ScriptHandler、WebSettingsCompat),`K2JVMCompiler -no-stdlib -cp android-all.jar:kotlin-stdlib.jar` 編 `app/src/main/java/com/cck/vrweb/*.kt`;**CI 是 Kotlin 1.9.24**,本機編譯器是 2.0,要加 `-language-version 1.9` 才抓得到舊版不支援的寫法(例如 LongArray 元素 `+=` Int)
 - Kotlin `"""…"""` 字串裡的 `$R` 會被當成變數(Android 有 `R` 類別,編得過但內容錯),要寫 `${'$'}R`
-- GitHub 編譯常被 Maven Central 限流(429):settings.gradle.kts 先用 Google 的鏡像站 maven-central.storage-download.googleapis.com;Robolectric 測試時自己下載的 android-all-instrumented 也用 `robolectric.dependency.repo.url` 指到鏡像站(app 和 chat 的 build.gradle.kts);還是 429 就重跑一次
+- GitHub 編譯常被 Maven Central 限流(429):settings.gradle.kts 先用 Google 的鏡像站 maven-central.storage-download.googleapis.com;Robolectric 測試時自己下載的 android-all-instrumented 也用 `robolectric.dependency.repo.url` 指到鏡像站(app/build.gradle.kts);還是 429 就重跑一次
 - 雲端環境的網路:已允許 deovr.com、www.deovr.com(其他網站被擋時要請使用者同意加入)
 - 內建網頁:`python3 tools/check_pages.py`(CI 也會跑)
 - 著色器(GLSL):可以用無頭 Chromium 的 WebGL(SwiftShader)編譯、畫測試圖檢查
