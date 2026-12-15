@@ -122,7 +122,7 @@
 - Gemini(REST,免費方案):列出模型,文字用穩定版 flash、**lite 優先**;「少思考」寫法依序試(minimal → low → budget 0 → 不帶),成功的記在 `gfThink_模型`;每次 15 秒逾時,503 / 429 / 404 換下一個。回覆約 3 秒
 - 語音:Gemini TTS 模型(flash 優先、**記住上次成功的** `gfTtsModel`,最多試 3 個、各 15 秒),24kHz PCM 用 AudioTrack 播;切掉結尾底噪(避免沙沙聲)、頭尾淡入淡出;**只送要唸的文字**(加風格指示會被唸出來)。失敗才用手機 TTS,字幕會加「(這句是手機語音)」。聲音 6 選 1(`gfVoice`,設定「小慧的聲音」可試聽)
 - 說話時影片音量用 JS 設 `video.volume` 0.2,說完回 1.0
-- 只告訴她影片標題和播放時間,**不送畫面**(使用者擔心免費額度)
+- 只告訴她影片標題和播放時間;**2.0.179 起也送畫面**(使用者要求,設定「小慧看畫面」prefs `compSee` 預設開):說完話時 `grabFrame` → `VrRenderer.frameRequest` 下一格 `captureFrame` 把影片範圍(左右3D 只取左眼)畫到 448 寬的 FBO 讀回 → JPEG 70 → 和這一句一起當 inlineData 送 Gemini(記下的對話只存文字);0.6 秒拿不到就只送文字。系統提示說附圖是「你們一起看到的畫面」,不要說圖片 / 截圖。免費方案算請求次數,圖只多用一點 token
 - 使用者 2026-12 說「先暫定這樣,告一段落」:等他實際用一陣子再回報(位置、聲音、雜音)
 - **2026-12-15 改版 2.0.173**(使用者:Gemini 語音太慢、不要字幕、拍兩下開始聽時要有提示):
   - 聲音預設 **離線女聲**(`OfflineVoice`:sherpa-onnx 2.0.4 + MeloTTS 中文 `csukuangfj/vits-melo-tts-zh_en` 的 model.int8.onnx,約 60MB,第一次用時從 huggingface.co 下載到 `filesDir/tts/melo`,之後不用網路;下載好之前用手機語音)。Gemini 的 6 個聲音仍可選(`CinemaMate.VOICES` 第一個是 `offline`,prefs `gfVoice` 預設 offline)
@@ -133,6 +133,7 @@
   - 2.0.176(使用者:有震動和麥克風,但圖示要小一點、下面一點;回話要約 40 秒):圖示 `renderer.hudScale = 0.55`、`hudDown = 0.22`(其他訊息 / 倒數恢復 1、0);Gemini 記住快的模型 prefs `gfTextModel`(8 秒內成功)排第一,每個模型最多等 10 秒、總共 25 秒(原本每個 15 秒、沒記住,一個一個試);離線聲音 `speakOffline` 一句一句合成(`splitSentences`)用 AudioTrack 串流,第一句好就播;小慧出現時 `warmVoice` 先載入模型;設定「小慧回話速度紀錄」(prefs `gf_speed`,最近 10 次:想幾秒、聲音幾秒、試了哪些模型)
   - 2.0.177(使用者:回「Google 忙線中」、沒有聲音也沒替補):Gemini 失敗時小慧用說的(`failLine`,依錯誤:額度 / 斷線 / 忙 / 金鑰),失敗也記進速度紀錄(`recordFail`);全部模型 5xx 時等 1.5 秒再試一輪(還有 5 秒以上才試)
   - 2.0.178(使用者的速度紀錄:Gemini 想 0.9~2.3 秒,離線聲音第一句卻要 7.7~11.8 秒;MeloTTS 在小米 9 太慢):`OfflineVoice` 換成 **Matcha 中文女聲**(csukuangfj/matcha-icefall-zh-baker,model-steps-3.onnx + lexicon + tokens + date/phone/number.fst)+ **vocos-22khz-univ.onnx** 聲碼器(只在 github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/,手機直接下載),共約 130MB,存 `filesDir/tts/matcha`,舊的 tts/melo 自動刪。官方 Raspberry Pi 4(4 執行緒)RTF:Melo 2.518、Matcha 0.391。第一句在第一個逗號就切(4 字以上)。Matcha baker 資料集是非商業用途(上架前要換)
+  - 2.0.178 使用者試 Matcha:快了但「太人工」→ 自己切回 Gemini 聲音(紀錄:Gemini 想 1~5 秒、Gemini 聲音約 5 秒)。預設仍是離線,使用者的手機已選 Gemini
   - 使用者問能不能用手機上的「Muse AI」App(com.facebook.aura,Meta 2026-09 推出的個人 AI 助理):App 不能被別的 App 呼叫;Meta Model API 的 Muse Spark 要付費(每百萬 token 輸入 1.25 / 輸出 4.25 美元,每句約 0.002 美元)、只開放美國開發者 → 先繼續用 Gemini
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起

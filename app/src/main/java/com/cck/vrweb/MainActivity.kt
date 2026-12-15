@@ -473,6 +473,10 @@ class MainActivity : Activity(), SensorEventListener {
             addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
             addRow(settingRow("小慧的聲音:" + CinemaMate.voiceLabel(companion.voice()) + "(點一下選擇、試聽)") { chooseCompanionVoice() })
             addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
+            addRow(settingRow("小慧看畫面(說話時把影片畫面給她看,比較聊得起來):" + if (companion.sees) "開" else "關") {
+                prefs.edit().putBoolean("compSee", !companion.sees).apply()
+                showSettings()
+            })
             addRow(settingRow("小慧回話速度紀錄(哪一段比較慢)") {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("小慧回話速度(最近 10 次)")

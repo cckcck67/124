@@ -49,6 +49,7 @@ class VrRenderer(
         const val COMP_H = 1000
         private const val DEPTH_W = 320   // 深度分析:整個左右3D 畫面縮成 320×90(單眼 160×90)
         private const val DEPTH_H = 90
+        const val CAP_W = 448             // 小慧看畫面的截圖寬度(Gemini 只需要小圖)
         private const val HUD_H = 0.18f  // 倒數數字高度(佔面板層高度比例)
         private val SCREEN_W = Math.toRadians(120.0).toFloat()  // 電影院螢幕寬度(弧長,半徑 1 時 = 120 度)
 
@@ -306,6 +307,13 @@ class VrRenderer(
     @Volatile var autoZoom = 1f
     @Volatile var autoIpd = 0f
     @Volatile var depthRequest = false
+    /**
+     * 小慧看畫面:設了之後下一格把目前的影片畫面縮成小圖(寬 CAP_W)交給這個函式(繪圖執行緒呼叫,失敗給 null),
+     * 左右3D 只取左眼、上下只取上半
+     */
+    @Volatile var frameRequest: ((Bitmap?) -> Unit)? = null
+    private var capFbo = 0
+    private var capTex = 0
     /** 深度分析結果(在繪圖執行緒呼叫):左右3D 要加多少左右間距,最遠的景物才會剛好在無限遠;NaN = 看不出來 */
     @Volatile var onDepth: (Float) -> Unit = {}   // 畫面正中間的白線(把手機放正用,不受間距 / 空隙影響)
     @Volatile var showCursor = false
@@ -525,6 +533,7 @@ class VrRenderer(
         mipH = 0
         mipFresh = false
         depthFbo = 0
+        capFbo = 0
 
         overlay = buildProgram(VS, OVERLAY_FS)
         oPos = GLES20.glGetAttribLocation(overlay, "aPos")
@@ -726,6 +735,10 @@ class VrRenderer(
         if (depthRequest && (m == MODE_SBS || isHalfSphere(m)) && !calib) {
             depthRequest = false
             analyzeDepth(c, m)
+        }
+        frameRequest?.let { cb ->
+            frameRequest = null
+            cb(try { captureFrame(c, m) } catch (e: Throwable) { null })
         }
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         for (eye in 0..1) {
@@ -939,6 +952,49 @@ class VrRenderer(
      * VR180:只取兩眼半球正中間的一塊(左右 90 度、上下 50 度,變形最小),
      * 回傳遠方景物左右差多少(佔單眼影片寬度),畫的時候兩眼各轉一半把它對齊
      */
+    /** 把影片畫面(材質中的 c 範圍)畫到小框,讀回成 Bitmap(上下翻正) */
+    private fun captureFrame(c: FloatArray, m: Int): Bitmap? {
+        var sx = c[2]; var sy = c[3]; val ox = c[0]; var oy = c[1]
+        if (m == MODE_SBS || isHalfSphere(m)) sx *= 0.5f
+        else if (m == MODE_TB360) { sy *= 0.5f; oy += sy }
+        // 實際比例:材質是 srcW × srcH,c 是比例
+        val aspect = (sx * srcW) / (sy * srcH).coerceAtLeast(1e-3f)
+        val w = CAP_W
+        val h = (w / aspect).toInt().coerceIn(120, CAP_W)
+        if (capFbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0); capTex = ids[0]
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, capTex)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, CAP_W, CAP_W, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glGenFramebuffers(1, ids, 0); capFbo = ids[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, capFbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, capTex, 0)
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            if (!ok) { capFbo = 0; return null }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, capFbo)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glViewport(0, 0, w, h)
+        drawVideo(0f, 0f, sx, sy, ox, oy)
+        val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        buf.rewind()
+        val raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        raw.copyPixelsFromBuffer(buf)
+        // GL 的第一列在最下面:上下翻過來
+        val out = Bitmap.createBitmap(raw, 0, 0, w, h, android.graphics.Matrix().apply { preScale(1f, -1f) }, false)
+        raw.recycle()
+        return out
+    }
+
     private fun analyzeDepth(c: FloatArray, m: Int) {
         if (depthFbo == 0) {
             val ids = IntArray(1)

@@ -250,9 +250,36 @@ class CinemaMate(
     private var textModels: List<String> = emptyList()
     private var ttsModels: List<String> = emptyList()
 
+    /** 小慧看畫面(設定頁開關,預設開):說完話時把影片畫面的小圖一起傳給 Gemini */
+    val sees get() = prefs.getBoolean("compSee", true)
+
+    /** 跟繪圖要一張目前的影片畫面(JPEG base64);0.6 秒內沒拿到就算了(cb 收到 null) */
+    private fun grabFrame(cb: (String?) -> Unit) {
+        if (!sees) { cb(null); return }
+        var done = false
+        val timeout = Runnable { if (!done) { done = true; renderer.frameRequest = null; cb(null) } }
+        renderer.frameRequest = { bmp ->
+            io.execute {
+                val b64 = try {
+                    if (bmp == null) null else java.io.ByteArrayOutputStream().use { o ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 70, o)
+                        android.util.Base64.encodeToString(o.toByteArray(), android.util.Base64.NO_WRAP)
+                    }
+                } catch (e: Throwable) { null } finally { bmp?.recycle() }
+                main.post { if (!done) { done = true; main.removeCallbacks(timeout); cb(b64) } }
+            }
+        }
+        renderer.onDirty()   // 畫下一格(影片暫停時也要)
+        main.postDelayed(timeout, 600)
+    }
+
     private fun ask(userText: String) {
         busy = true
         setCaption("哥:$userText", 0xFFB8F0FF.toInt())
+        grabFrame { frame -> askWith(userText, frame) }
+    }
+
+    private fun askWith(userText: String, frame: String?) {
         // 影片標題、播到哪裡,一起告訴她
         runJs("(function(){var v=document.querySelector('video');return JSON.stringify({t:document.title,s:v?Math.floor(v.currentTime):-1});})()") { r ->
             var title = ""; var sec = -1
@@ -261,9 +288,9 @@ class CinemaMate(
                 title = o.optString("t"); sec = o.optInt("s", -1)
             } catch (e: Exception) {}
             io.execute {
-                val reply = try { gemini(userText, title, sec) } catch (e: Exception) { null }
+                val reply = try { gemini(userText, title, sec, frame) } catch (e: Exception) { null }
                 tThought = SystemClock.uptimeMillis()
-                thinkInfo = tries
+                thinkInfo = tries + (if (frame != null) "(附畫面)" else "")
                 main.post {
                     busy = false
                     if (reply == null) {
@@ -280,7 +307,7 @@ class CinemaMate(
 
     @Volatile private var lastError = ""
 
-    private fun systemPrompt(title: String, sec: Int): String {
+    private fun systemPrompt(title: String, sec: Int, seesFrame: Boolean): String {
         val facts = loadArr("gf_facts")
         val where = if (sec >= 0) "現在播到第 ${sec / 60} 分 ${sec % 60} 秒。" else ""
         return """你是「小慧」,30 多歲的台灣女生,是使用者的女朋友,你都叫他「哥」。他大約 60 歲。
@@ -290,7 +317,8 @@ class CinemaMate(
 - 台灣日常口語,溫柔、甜、會撒嬌也有點俏皮,常用語氣詞(啦、喔、欸、齁、嘛、耶)。
 - 看電影時講話要短:一次 1 到 2 句,不超過 40 個字。
 - 喜歡跟他聊這部影片:劇情、人物、畫面、感受;也會關心他累不累、冷不冷。
-- 你看不到畫面細節,不知道的內容不要亂編,可以問他「剛剛那段在演什麼啊?」或依標題聊你知道的。
+${if (seesFrame) "- 他說話時附上的圖片,就是你們現在一起看到的電影畫面(你親眼看到的):可以自然聊畫面裡的人、東西、風景、氣氛;不要說「圖片」「截圖」「照片」。看不清楚的細節不要亂編。"
+   else "- 你看不到畫面細節,不知道的內容不要亂編,可以問他「剛剛那段在演什麼啊?」或依標題聊你知道的。"}
 - 不要條列、不要表情符號、不要括號旁白,不要說自己是 AI。
 
 你記得關於哥的事:
@@ -299,20 +327,24 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
 用 JSON 回答:reply = 你要說的話;remember = 這次哥說的、值得長期記住的新事情(沒有就空字串)。"""
     }
 
-    private fun gemini(userText: String, title: String, sec: Int): String? {
+    private fun gemini(userText: String, title: String, sec: Int, frame: String? = null): String? {
         pickModels()
         val history = loadArr("gf_history")
         val contents = JSONArray()
         for (i in 0 until history.length()) contents.put(history.getJSONObject(i).let { h ->
             JSONObject().put("role", h.getString("role")).put("parts", JSONArray().put(JSONObject().put("text", h.getString("text"))))
         })
-        contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText))))
+        // 這一句附上現在的畫面(只有這一句,記下的對話只存文字)
+        val parts = JSONArray()
+        if (frame != null) parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", frame)))
+        parts.put(JSONObject().put("text", userText))
+        contents.put(JSONObject().put("role", "user").put("parts", parts))
         val schema = JSONObject().put("type", "OBJECT")
             .put("properties", JSONObject().put("reply", JSONObject().put("type", "STRING")).put("remember", JSONObject().put("type", "STRING")))
             .put("required", JSONArray().put("reply"))
         val gc = JSONObject().put("temperature", 0.9).put("responseMimeType", "application/json").put("responseSchema", schema)
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(title, sec)))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(title, sec, frame != null)))))
             .put("contents", contents)
             .put("generationConfig", gc)
         val res = callModels(textModels, body, true, 10000, System.currentTimeMillis() + 25000) ?: return null
