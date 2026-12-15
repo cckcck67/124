@@ -55,7 +55,7 @@
 - 飛低下限 `MIN_ABOVE = 40` 公尺(地標頂端上方);面板飛高 / 飛低每次 1.3 倍(MainActivity `bumpFlight`)
 - 到新位置先等 3D 地圖成形(`gmp-steadychange`,最多 10 秒)
 
-**藍牙拍照遙控器**(MainActivity「藍牙拍照遙控器」區塊,2.0.180;使用者有 AB Shutter 類兩顆按鈕的,大顆 iOS、小顆 Android)
+**藍牙拍照遙控器**(MainActivity「藍牙拍照遙控器」區塊,2.0.181;使用者有 AB Shutter 類兩顆按鈕的,大顆 iOS、小顆 Android)
 - `dispatchKeyEvent`:VR 中、外接裝置(API 29+ `InputDevice.isExternal`)、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔;手機自己的音量鍵照常
 - 大顆一下 = `remoteClick`(= 拍盒子兩下 `onBoxDoubleTap`,用按下那一刻的紅點);小顆一下 = `remotePanel`(叫出 / 收起面板;網頁紅點模式叫出網頁工具列);任一顆按住 1 秒(`REMOTE_LONG_MS`)= 置中。兩顆送同一種:按一下點選、連按兩下面板(`REMOTE_TAP_MS` 400)、按住置中
 - 遙控器叫出的面板 `menuByButton`:頭抬回來不關,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心
