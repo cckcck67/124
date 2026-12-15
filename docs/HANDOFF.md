@@ -184,6 +184,13 @@
   - **AR 眼鏡**(XREAL 等,NeoXR、pocket-xr、mpv-android-vr):眼鏡接 USB-C 當外接螢幕;**小米 9 的 USB-C 不能輸出畫面,用不了**
   - **ARCore 6DoF**(ChristophGeske/ARCoreInsideOutTrackingGearVr、blaineam/Afterglow):用鏡頭讓頭前後左右移動也有反應;要盒子有鏡頭開口、會燙,長輩坐著用效益小
   - 3D / 遊戲:three.js、A-Frame、Babylon.js;WebXR 網頁:immersive-web/webxr-polyfill(用手機感應器 + Cardboard 畫面模擬 WebXR)
+- **Hugging Face 參考**(2026-12-15 依讚數 / 下載數看;雲端環境已允許 huggingface.co):
+  - 2D 轉 3D:Depth-Anything-V2 / V3、Video-Depth-Anything(深度)、TencentARC/StereoCrafter2(直接生成左右 3D 影片,要大顯卡)、apple/Sharp(一張照片 → 3D 高斯點雲,電腦跑)。**手機上用深度模型做 3D 照片以前試過(depth.onnx,commit f2349e3 刪除),效果不明顯** → 只建議在電腦上先轉好影片(iw3 / StereoCrafter2),App 當左右 3D 播
+  - qualcomm/*:針對 Snapdragon 優化的模型(Depth-Anything-V2 518×518 在 8 Gen 1 約 73 毫秒、MiDaS-V2 256×256 約 4 毫秒,都是新一代晶片的 NPU;小米 9 的 855 慢很多、不一定能用 NPU)
+  - 小慧的聲音 / 辨識:k2-fsa sherpa-onnx(Android 離線語音合成 / 辨識,有 APK;SenseVoice 中英日韓粵辨識)、hexgrad/Kokoro-82M(最熱門的小型 TTS,可用 sherpa-onnx 在手機跑)→ 可當 Gemini TTS 失敗時比手機語音自然的備用、或離線辨識。MediaTek-Research/Breeze-ASR-25/26(台灣華語辨識,whisper 大模型,手機跑不動)、BreezeBlue/Breeze-TTS-2(開源 TTS 第一名、中英、可複製聲音,但要 12GB 顯卡、權重非商用)
+  - 繁中 / 台灣語言模型:Llama-3-Taiwan、Breeze-7B(太大,小米 9 跑不動);google/gemma-3n-E2B(手機用,6GB 記憶體很勉強)→ 小慧繼續用 Gemini
+  - 360 全景生成:Insta360-Research/DiT360、FLUX / Qwen 360 全景 LoRA、Space jbilcke-hf/text-to-panorama → 可先生成幾張 360 背景(電影院環境、去背影片的場景)放進 App
+  - Spaces 線上試:depth-anything/Depth-Anything-V2、enoky/2D-to-Stereo-3D(照片轉左右 3D)、jbilcke-hf/text-to-panorama
 
 ## 8. 開發時的檢查方式
 - 本機沒有完整 Android 編譯環境:用 Kotlin 編譯器檢查能不能編譯。做法:`/opt/gradle-*/lib/kotlin-compiler-embeddable-*.jar`(Gradle 內附)+ Maven 的 `org.robolectric:android-all:11-robolectric-6757853`(repo.maven.apache.org,repo1 可能 429)+ 少量 androidx.webkit 替身檔(WebViewAssetLoader、WebViewFeature、WebViewCompat、ScriptHandler、WebSettingsCompat),`K2JVMCompiler -no-stdlib -cp android-all.jar:kotlin-stdlib.jar` 編 `app/src/main/java/com/cck/vrweb/*.kt`;**CI 是 Kotlin 1.9.24**,本機編譯器是 2.0,要加 `-language-version 1.9` 才抓得到舊版不支援的寫法(例如 LongArray 元素 `+=` Int)
