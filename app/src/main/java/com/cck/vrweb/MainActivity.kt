@@ -2107,13 +2107,34 @@ class MainActivity : Activity(), SensorEventListener {
         return name.isNotEmpty() && !builtInKeys.containsMatchIn(name)
     }
 
+    /**
+     * VR 中(手機在盒子裡,手機本身的按鍵按不到):小顆的鍵(Enter)一律算遙控器;
+     * 大顆的鍵(音量+)除非確定是手機本身的音量鍵(gpio-keys 這類)也算。
+     * 2.0.186 只認「外接 / 名稱不像手機按鍵」的裝置,使用者回報小顆連按兩下變成暫停又播放(沒攔到)
+     */
     private fun isRemoteKey(e: KeyEvent): Boolean {
         val c = e.keyCode
-        return (c == remoteBig() || c == remoteSmall()) && isRemoteDevice(e.device)
+        val big = remoteBig(); val small = remoteSmall()
+        if (c != big && c != small) return false
+        if (c == KeyEvent.KEYCODE_ENTER || (c == small && c != KeyEvent.KEYCODE_VOLUME_UP && c != KeyEvent.KEYCODE_VOLUME_DOWN)) return true
+        val name = e.device?.name ?: ""
+        return !builtInKeys.containsMatchIn(name) || isRemoteDevice(e.device)
     }
 
+    /** 最近收到的按鍵(設定頁的遙控器測試顯示,認不出遙控器時查原因) */
+    private val keyLog = ArrayDeque<String>()
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (vrMode && isRemoteKey(event)) { onRemoteKey(event); return true }
+        val remote = vrMode && isRemoteKey(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && event.keyCode != KeyEvent.KEYCODE_BACK) {
+            val d = event.device
+            val ext = if (Build.VERSION.SDK_INT >= 29) d?.isExternal?.toString() ?: "?" else "?"
+            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.TAIWAN).format(java.util.Date())
+            keyLog.addLast("$time ${KeyEvent.keyCodeToString(event.keyCode).removePrefix("KEYCODE_")} 裝置「${d?.name ?: "無"}」" +
+                    "虛擬=${d?.isVirtual} 外接=$ext ${if (!vrMode) "(不在 VR)" else if (remote) "→ 當遙控器" else "→ 沒攔"}")
+            while (keyLog.size > 10) keyLog.removeFirst()
+        }
+        if (remote) { onRemoteKey(event); return true }
         return super.dispatchKeyEvent(event)
     }
 
@@ -2182,7 +2203,8 @@ class MainActivity : Activity(), SensorEventListener {
                     val b = remoteBig(); val sm = remoteSmall()
                     (if (b == sm) "兩顆送的一樣(${name(b)}):\n按一下 = 點選、連按兩下 = 面板、連按三下 = 置中"
                     else "大顆 = ${name(b)}:點選 / 播放暫停\n小顆 = ${name(sm)}:按一下叫出 / 收起面板、連按兩下置中") +
-                        "\n\n按按看(只有 VR 中會用來操作):\n" + log.takeLast(6).joinToString("\n")
+                        "\n\n按按看(只有 VR 中會用來操作):\n" + log.takeLast(6).joinToString("\n") +
+                        (if (keyLog.isNotEmpty()) "\n\n最近收到的按鍵(VR 中 / 一般畫面):\n" + keyLog.reversed().joinToString("\n") else "")
                 }
             }
         }

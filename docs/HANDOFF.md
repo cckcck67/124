@@ -56,7 +56,8 @@
 
 **藍牙拍照遙控器**(MainActivity「藍牙拍照遙控器」區塊,2.0.181;使用者有 AB Shutter 類兩顆按鈕的,大顆 iOS、小顆 Android)
 - 使用者的遙控器:大顆 = 音量+、小顆 = Enter;一按就送出按下 + 放開(分不出按住);小米 9 上 `InputDevice.isExternal` 是 false(2.0.181 因此完全沒反應、還會調音量)→ 2.0.186 `isRemoteDevice` 改看裝置名稱:不是 `builtInKeys`(gpio / pon / qpnp / touch / fingerprint…)就算遙控器,設定時記下名稱 prefs `remoteName`
-- `dispatchKeyEvent`:VR 中、`isRemoteDevice`、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔;手機自己的音量鍵照常。沒攔到時 Enter 會讓系統叫出螢幕鍵盤
+- `dispatchKeyEvent`:VR 中、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔。2.0.186 還要 `isRemoteDevice`,使用者回報 VR 中小顆連按兩下 = 暫停又播放(沒攔到,Enter 跑到 onKeyDown 的 onSelect)→ 2.0.188 `isRemoteKey`:Enter / 非音量的小顆鍵一律攔;音量+ 除非裝置名稱是 `builtInKeys`(手機本身)也攔(VR 中手機在盒子裡,按不到自己的音量鍵)。不在 VR 不攔(Enter 可能讓系統叫出螢幕鍵盤)
+- `keyLog`:最近 10 次按鍵(鍵、裝置名稱、虛擬、外接、有沒有攔),設定頁遙控器測試最下面顯示,認不出時請使用者截圖
 - 大顆一下 = `remoteClick`(= 拍盒子兩下 `onBoxDoubleTap`,用按下那一刻的紅點,立即);小顆一下 = `remotePanel`(叫出 / 收起面板;網頁紅點模式叫出網頁工具列,等 0.4 秒看有沒有第二下);**小顆連按兩下 = 置中**。兩顆送同一種:一下點選、兩下面板、三下置中(`REMOTE_TAP_MS` 400)。能真的按住的遙控器:按住 1 秒也置中
 - 遙控器叫出的面板 `menuByButton`:頭抬回來不關,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心
 - 設定「藍牙拍照遙控器」`showRemoteSetup`:先按大顆、再按小顆記下 keycode 和裝置名稱,之後顯示每次按了哪顆、按多久、裝置名稱;被當成手機按鍵的也會顯示(認錯時查得到)
