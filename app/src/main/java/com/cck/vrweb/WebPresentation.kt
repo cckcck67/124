@@ -81,6 +81,8 @@ class WebPresentation(
     var onUrlChanged: (String?) -> Unit = {}
     /** App 內建頁面的指令(網址 vrweb://指令),例如 vrweb://key = 設定金鑰 */
     var onAppCommand: (String) -> Unit = {}
+    /** 網頁點了「用 DeoVR 開啟」(deovr://https://…json) */
+    var onDeoVrLink: (String) -> Unit = {}
     /** Google 地圖回報的錯誤代碼(例如 BillingNotEnabledMapError),每種只通知一次 */
     var onMapError: (String) -> Unit = {}
     /** 網頁的繪製程序結束了;參數 = 最後的網址、是否是網頁自己當掉(false = 被系統關掉,多半是記憶體不足) */
@@ -229,6 +231,7 @@ class WebPresentation(
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme ?: return true
                 if (scheme == "vrweb") { onAppCommand(request.url.host ?: ""); return true }
+                if (scheme == "deovr") { onDeoVrLink(request.url.toString()); return true }
                 if (scheme != "http" && scheme != "https") return true  // 擋掉 intent:// 等跳 App 的連結
                 // 擋廣告:點一下就跳到廣告網站的連結
                 if (adBlock && !pageIsYouTube && AdBlock.isAd(request.url.host)) return true

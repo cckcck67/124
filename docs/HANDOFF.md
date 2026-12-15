@@ -91,6 +91,15 @@
 - `deovrLeftUrl`:從播放器回到網頁後不要又自動打開;`detectByAspect` 在 DeoVR 播放器時直接用網站的格式(魚眼和 VR180 比例一樣)
 - 雲端開發環境要允許 deovr.com 才看得到網頁(2026-12 已加)
 
+**DeoVR JSON / deeplink**(`DeoVr.fetchJson / parseJson / infoFromJson`,2.0.171;格式見 deovr.com/app/doc)
+- 很多 VR 影片網站有「用 DeoVR 開啟」:`deovr://https://網站/xxx.json`。`WebPresentation.onDeoVrLink` 攔下 → 背景讀 JSON(帶 cookie)
+- 一部影片(encodings[].videoSources[{resolution,url}]、screenType flat/dome/sphere/fisheye/mkx200/mkx220/rf52、stereoMode sbs/tb/off、is3d)→ 換成 DeoVr.Info → `playDeoVr`(和 deovr.com 網頁同一條路:App 播放器 + 自動模式)
+- 清單(scenes[].list[],每部可能只有 title / thumbnailUrl / videoLength / video_url)→ `assets/deovrlist.html#資料`(大縮圖、大字;點 = `vrweb://deovr編號`),點了再讀那部的 JSON
+- 用 android.util.JsonReader 邊讀邊解析,清單最多 `MAX_ITEMS = 300` 部(deovr.com/deovr 有 5 萬部、13MB:0.3 秒、約 20MB 記憶體)。`DeoVrJsonTest`
+- 冒充 DeoVR App 的 User-Agent 去讀 deovr.com 的影片 JSON 不做(deovr.com 的影片 JSON 用一般瀏覽器身分會回 410)
+
+**網頁被系統關掉**(`onWebCrashed`,2.0.171):使用者的閃退紀錄 4 筆都是 VR=false、直式,2 筆在空白頁 → 多半是 App 在背景時系統先關掉網頁(正常)。現在:空白頁被關 → 不記錄;App 在背景 → 不記錄、不提示,`pendingRecover` 等 onResume 再載入;重新載入時接回影片位置(tick 每 5 秒 `rememberVideoPos`)
+
 **魚眼模式**(`MODE_FISHEYE = 6`,FS_180 的 `uFish` 分支,等距魚眼):`VrRenderer.viewAngle` = 網站的視角,0 = 不知道(VR180 用 180、魚眼用 190);`isHalfSphere` = VR180 或魚眼(左右切開、自動對齊)
 
 **擋廣告**(`AdBlock.kt`,prefs `adBlock` 預設開,YouTube 不處理)

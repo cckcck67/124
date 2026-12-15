@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR 影片清單</title>
+<style>
+  html, body { margin: 0; color: #eefaff; font-family: sans-serif; }
+  /* 科幻風格:深藍漸層 + 格線(和 App 首頁一致) */
+  body { min-height: 100vh; padding: 16px; box-sizing: border-box;
+    background: linear-gradient(#2a6fb026 1px, transparent 1px) 0 0 / 32px 32px,
+                linear-gradient(90deg, #2a6fb026 1px, transparent 1px) 0 0 / 32px 32px,
+                radial-gradient(ellipse at 50% 30%, #0d2c5a 0%, #061027 55%, #01040b 100%); background-attachment: fixed; }
+  h1 { margin: 4px 0 12px; font-size: 26px; letter-spacing: .08em; color: #d6f2ff; text-shadow: 0 0 10px #2fa8ff; }
+  h2 { margin: 18px 0 8px; font-size: 20px; color: #6fb2e6; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+  .item { display: block; text-decoration: none; color: inherit; border: 1px solid #2fa8ff; border-radius: 6px;
+    background: #0a2348; overflow: hidden; box-shadow: 0 0 8px #2fa8ff44 inset; }
+  .thumb { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000 center / cover no-repeat; }
+  .len { position: absolute; right: 6px; bottom: 6px; background: #000c; padding: 2px 8px; border-radius: 4px; font-size: 16px; }
+  .t { padding: 8px 10px 10px; font-size: 19px; line-height: 1.35; max-height: 2.7em; overflow: hidden; }
+  .empty { font-size: 20px; color: #6fb2e6; }
+</style>
+</head>
+<body>
+<h1 id="title">VR 影片清單</h1>
+<div id="list"></div>
+<script>
+'use strict';
+// App 把清單放在網址 # 後面:{title, s:[{n: 分類名稱, l:[{t: 標題, img: 縮圖, len: 秒數}]}]}
+// 點一部 = vrweb://deovr編號(依清單順序,從 0 開始),App 讀那部影片的資料、用 App 播放器播
+function fmt(sec) {
+  if (!sec) return '';
+  var h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, s = Math.floor(sec % 60);
+  return (h ? h + ':' + (m < 10 ? '0' : '') : '') + m + ':' + (s < 10 ? '0' : '') + s;
+}
+function show() {
+  var data = null;
+  try { data = JSON.parse(decodeURIComponent(location.hash.slice(1))); } catch (e) {}
+  var box = document.getElementById('list');
+  box.textContent = '';
+  if (!data || !data.s || !data.s.length) {
+    box.innerHTML = '<div class="empty">清單是空的</div>';
+    return;
+  }
+  if (data.title) { document.getElementById('title').textContent = data.title; document.title = data.title; }
+  var idx = 0;
+  data.s.forEach(function (sc) {
+    if (data.s.length > 1 && sc.n) {
+      var h = document.createElement('h2');
+      h.textContent = sc.n;
+      box.appendChild(h);
+    }
+    var g = document.createElement('div');
+    g.className = 'grid';
+    sc.l.forEach(function (it) {
+      var a = document.createElement('a');
+      a.className = 'item';
+      a.href = 'vrweb://deovr' + (idx++);
+      var th = document.createElement('div');
+      th.className = 'thumb';
+      if (it.img) th.style.backgroundImage = 'url("' + String(it.img).replace(/"/g, '%22') + '")';
+      if (it.len) {
+        var l = document.createElement('span');
+        l.className = 'len';
+        l.textContent = fmt(it.len);
+        th.appendChild(l);
+      }
+      var t = document.createElement('div');
+      t.className = 't';
+      t.textContent = it.t || '(沒有標題)';
+      a.appendChild(th);
+      a.appendChild(t);
+      g.appendChild(a);
+    });
+    box.appendChild(g);
+  });
+}
+window.addEventListener('hashchange', show);
+show();
+</script>
+</body>
+</html>

@@ -1650,8 +1650,10 @@ class MainActivity : Activity(), SensorEventListener {
                 when (cmd) {
                     "key" -> askMapsKey()
                     "keyhelp" -> showKeyHelp()
+                    else -> if (cmd.startsWith("deovr")) cmd.removePrefix("deovr").toIntOrNull()?.let { openDeoVrItem(it) }
                 }
             }
+            it.onDeoVrLink = { link -> handler.post { openDeoVrLink(link) } }
             it.onMapError = { code -> handler.post { showMapError(code) } }
             it.onRendererGone = { url, crashed -> handler.post { onWebCrashed(url, crashed) } }
             it.onUrlChanged = { url -> refreshCropSoon(); checkYouTubeVr(url); onDeoVrUrl(url) }
@@ -1682,9 +1684,37 @@ class MainActivity : Activity(), SensorEventListener {
         p.videoStatus { st -> recreateWeb(p.currentUrl ?: "about:blank", st?.current ?: -1.0) }
     }
 
-    /** 網頁被系統關掉(記憶體不足):重建網頁回到原本的網址,App 不閃退 */
+    /**
+     * 網頁被系統關掉(記憶體不足):重建網頁回到原本的網址和播放位置,App 不閃退。
+     * App 在背景時(例如切到 YouTube App)系統本來就會先關掉背景的網頁,這不算問題:
+     * 不記錄、不提示,等回到 App 再重新載入。空白頁被關掉什麼都不用做(使用者回報的紀錄大多是這兩種)
+     */
     private var lastCrashAt = 0L
+    private var appVisible = false
+    private var pendingRecover: Pair<String, Double>? = null
+    // 最近一次知道的影片位置(每 5 秒記一次),網頁被關掉後重新載入時接回去
+    private var lastPosUrl: String? = null
+    private var lastPos = -1.0
+    private var lastPosAt = 0L
+
+    private fun rememberVideoPos() {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPosAt < 5000) return
+        lastPosAt = now
+        val p = presentation ?: return
+        val url = p.currentUrl ?: return
+        if (url == "about:blank") return
+        p.videoStatus { st -> if (st != null && st.current > 1) { lastPosUrl = url; lastPos = st.current } }
+    }
+
     private fun onWebCrashed(url: String?, crashed: Boolean) {
+        val blank = url.isNullOrEmpty() || url == "about:blank"
+        val pos = if (!blank && url == lastPosUrl) lastPos else -1.0
+        if (!crashed && (blank || !appVisible)) {
+            if (blank) recreateWeb("about:blank", -1.0)
+            else pendingRecover = url!! to pos   // 回到 App 時再載入(onResume)
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val again = now - lastCrashAt < 60_000
         lastCrashAt = now
@@ -1697,7 +1727,7 @@ class MainActivity : Activity(), SensorEventListener {
         logEvent(if (crashed) "網頁自己當掉" else "網頁被系統關掉(記憶體不足)", "網址:" + (url ?: "") + "\n" + mem)
         if (vrMode) setVr(false)
         // 一分鐘內又被關掉:先停在空白頁,避免一直重開
-        recreateWeb(if (again) "about:blank" else (url ?: "about:blank"), -1.0)
+        recreateWeb(if (again) "about:blank" else (url ?: "about:blank"), if (again) -1.0 else pos)
         val tip = if (quality >= QUALITY_4K) "建議到設定把畫質改成 1440p。" else "可以關掉其他 App 再試。"
         toast("手機記憶體不足,網頁被系統關掉,已重新載入。$tip")
     }
@@ -1730,6 +1760,7 @@ class MainActivity : Activity(), SensorEventListener {
     private val tick = object : Runnable {
         override fun run() {
             if (!ticking) return
+            if (screen == SCREEN_WEB || screen == SCREEN_VIDEO) rememberVideoPos()
             val p = presentation
             if (p != null) {
                 if (screen == SCREEN_FLIGHT) sendFlightConfig()
@@ -2434,22 +2465,84 @@ class MainActivity : Activity(), SensorEventListener {
                 deovrLoading = null
                 if (!vrMode || presentation !== p || p.currentUrl != url) return@post
                 if (info == null) return@post   // 不是影片網頁:照常用網站
-                val mode = info.mode
                 when {
                     src == null -> showMessage("用網站的播放器", "找不到影片檔(可能要會員)", 3000)
-                    mode == null -> showMessage("${info.formatName}影片", "App 還不支援,用網站的播放器", 3500)
-                    else -> {
-                        deovrPageUrl = url
-                        deovrMode = mode
-                        deovrAngle = info.viewAngle.toFloat()
-                        stopWebCursor()
-                        endShown = false
-                        p.loadUrl(DeoVr.playerUrl(src, info.title))
-                        setMode(mode)
-                        renderer.viewAngle = deovrAngle
-                        showMessage("App 播放器 ${src.height}p", info.formatName, 3000)
-                    }
+                    info.mode == null -> showMessage("${info.formatName}影片", "App 還不支援,用網站的播放器", 3500)
+                    else -> playDeoVr(info, url)
                 }
+            }
+        }.start()
+    }
+
+    /** 用 App 播放器播一部 DeoVR 格式的影片;backUrl = 按「網頁」/「回到網頁」回去的網頁 */
+    private fun playDeoVr(info: DeoVr.Info, backUrl: String?) {
+        val p = presentation ?: return
+        val src = DeoVr.pick(info.sources, prefs.getInt("deovrMaxH", 1080))
+        val mode = info.mode
+        when {
+            src == null -> deoNote("找不到影片檔", "可能要會員")
+            mode == null -> deoNote("${info.formatName}影片", "App 還不支援這種格式")
+            else -> {
+                deovrPageUrl = backUrl
+                deovrMode = mode
+                deovrAngle = info.viewAngle.toFloat()
+                stopWebCursor()
+                endShown = false
+                p.loadUrl(DeoVr.playerUrl(src, info.title))
+                setMode(mode)
+                renderer.viewAngle = deovrAngle
+                deoNote("App 播放器 ${src.height}p", info.formatName)
+            }
+        }
+    }
+
+    private fun deoNote(line1: String, line2: String) {
+        if (vrMode) showMessage(line1, line2, 3000) else toast(if (line2.isEmpty()) line1 else "$line1:$line2")
+    }
+
+    // 「用 DeoVR 開啟」的連結(deovr://https://…json,很多 VR 影片網站有):一部影片直接播,清單先列出來
+    private var deovrList: List<DeoVr.Item> = emptyList()
+
+    private fun openDeoVrLink(link: String) {
+        val target = DeoVr.deeplinkTarget(link) ?: return
+        val p = presentation ?: return
+        val ua = p.webView.settings.userAgentString
+        val back = p.currentUrl
+        deoNote("讀取 VR 影片資料…", "")
+        Thread {
+            val r = try { DeoVr.fetchJson(target, ua) } catch (e: Throwable) { null }
+            handler.post {
+                if (presentation !== p) return@post
+                when (r) {
+                    is DeoVr.Info -> playDeoVr(r, back)
+                    is List<*> -> {
+                        val scenes = r.filterIsInstance<DeoVr.Scene>()
+                        if (scenes.isEmpty()) { deoNote("清單是空的", ""); return@post }
+                        deovrList = scenes.flatMap { it.items }
+                        stopWebCursor()
+                        val site = Uri.parse(target).host?.removePrefix("www.") ?: ""
+                        p.loadUrl(DeoVr.listPageUrl(scenes, "VR 影片清單 $site"))
+                    }
+                    else -> deoNote("讀不到影片資料", "可能要先登入網站")
+                }
+            }
+        }.start()
+    }
+
+    /** 清單頁點了第 i 部 */
+    private fun openDeoVrItem(i: Int) {
+        val item = deovrList.getOrNull(i) ?: return
+        val p = presentation ?: return
+        val back = p.currentUrl
+        item.info?.let { playDeoVr(it, back); return }
+        val ju = item.jsonUrl ?: return
+        val ua = p.webView.settings.userAgentString
+        deoNote("讀取影片資料…", "")
+        Thread {
+            val r = try { DeoVr.fetchJson(ju, ua) } catch (e: Throwable) { null }
+            handler.post {
+                if (presentation !== p) return@post
+                if (r is DeoVr.Info) playDeoVr(r, back) else deoNote("讀不到這部影片", "可能要會員或已下架")
             }
         }.start()
     }
@@ -3222,6 +3315,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onResume() {
         super.onResume()
+        appVisible = true
+        pendingRecover?.let { (url, pos) ->
+            pendingRecover = null
+            recreateWeb(url, pos)
+            toast("網頁剛才在背景被系統關掉(手機記憶體不夠),已重新載入" + if (pos > 0) "並接回原本的位置" else "")
+        }
         glView.onResume()
         val s = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
@@ -3248,6 +3347,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
+        appVisible = false
         if (renderer.showCompanion) companion.stop()
         stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()
