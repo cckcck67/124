@@ -36,7 +36,6 @@
 | `app/src/main/assets/flight.html` | 空中遊覽:Google 3D 地圖飛行、地圖選點、降落街景、散步、VR 轉向邏輯 |
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
 | `OfflineVoice.kt` | 小慧的離線聲音:sherpa-onnx + MeloTTS 中文,第一次用時下載模型 |
-| `HeadFilter.kt` | 頭部方向修正:陀螺儀漂移校正、轉頭延遲預測(`HeadFilterTest` 自動測試) |
 | `tools/check_pages.py` | CI 檢查內建網頁的 JS 語法 |
 
 ## 4. 目前主要行為與參數(調整時改這些地方)
@@ -92,26 +91,20 @@
 - `deovrLeftUrl`:從播放器回到網頁後不要又自動打開;`detectByAspect` 在 DeoVR 播放器時直接用網站的格式(魚眼和 VR180 比例一樣)
 - 雲端開發環境要允許 deovr.com 才看得到網頁(2026-12 已加)
 
-**DeoVR JSON / deeplink**(`DeoVr.fetchJson / parseJson / infoFromJson`,2.0.171;格式見 deovr.com/app/doc)
+**DeoVR JSON / deeplink**(`DeoVr.fetchJson / parseJson / infoFromJson`,2.0.172;格式見 deovr.com/app/doc)
 - 很多 VR 影片網站有「用 DeoVR 開啟」:`deovr://https://網站/xxx.json`。`WebPresentation.onDeoVrLink` 攔下 → 背景讀 JSON(帶 cookie)
 - 一部影片(encodings[].videoSources[{resolution,url}]、screenType flat/dome/sphere/fisheye/mkx200/mkx220/rf52、stereoMode sbs/tb/off、is3d)→ 換成 DeoVr.Info → `playDeoVr`(和 deovr.com 網頁同一條路:App 播放器 + 自動模式)
 - 清單(scenes[].list[],每部可能只有 title / thumbnailUrl / videoLength / video_url)→ `assets/deovrlist.html#資料`(大縮圖、大字;點 = `vrweb://deovr編號`),點了再讀那部的 JSON
 - 用 android.util.JsonReader 邊讀邊解析,清單最多 `MAX_ITEMS = 300` 部(deovr.com/deovr 有 5 萬部、13MB:0.3 秒、約 20MB 記憶體)。`DeoVrJsonTest`
 - 冒充 DeoVR App 的 User-Agent 去讀 deovr.com 的影片 JSON 不做(deovr.com 的影片 JSON 用一般瀏覽器身分會回 410)
 
-**網頁被系統關掉**(`onWebCrashed`,2.0.171):使用者的閃退紀錄 4 筆都是 VR=false、直式,2 筆在空白頁 → 多半是 App 在背景時系統先關掉網頁(正常)。現在:空白頁被關 → 不記錄;App 在背景 → 不記錄、不提示,`pendingRecover` 等 onResume 再載入;重新載入時接回影片位置(tick 每 5 秒 `rememberVideoPos`)
+**網頁被系統關掉**(`onWebCrashed`,2.0.172):使用者的閃退紀錄 4 筆都是 VR=false、直式,2 筆在空白頁 → 多半是 App 在背景時系統先關掉網頁(正常)。現在:空白頁被關 → 不記錄;App 在背景 → 不記錄、不提示,`pendingRecover` 等 onResume 再載入;重新載入時接回影片位置(tick 每 5 秒 `rememberVideoPos`)
 
 **魚眼模式**(`MODE_FISHEYE = 6`,FS_180 的 `uFish` 分支,等距魚眼):`VrRenderer.viewAngle` = 網站的視角,0 = 不知道(VR180 用 180、魚眼用 190);`isHalfSphere` = VR180 或魚眼(左右切開、自動對齊)
 
 **擋廣告**(`AdBlock.kt`,prefs `adBlock` 預設開,YouTube 不處理)
 - `shouldInterceptRequest` 擋廣告網域(清單在 `AdBlock.HOSTS`,網友回報擋不到時加網域);`shouldOverrideUrlLoading` 擋跳到廣告網站
 - 每個網頁和框架一開始注入 `AdBlock.SCRIPT`:`window.open` 失效、藏浮動小框(影片播放中不掃)、每 1.5 秒找「跳過廣告」按鈕點下;主畫面另由 App 用真的點擊按(`tapSkipButton`)
-
-**漂移校正 / 轉頭延遲預測**(`HeadFilter`,2.0.169;參考 sinnoken/cardboard-vr180)
-- 頭部方向用「遊戲用旋轉向量」(沒有指南針,左右會慢慢飄)。`onSensorChanged` 先經過 `headFilter.apply(旋轉向量, 時間, headDrifts)` 再算旋轉矩陣;`headDrifts` = 用的是 GAME_ROTATION_VECTOR(備用的 ROTATION_VECTOR 有指南針、不補)
-- 漂移校正:設定「陀螺儀漂移校正」→ 手機螢幕朝上平放,等 2 秒、量 15 秒 `HeadFilter.yaw`(手機 Y 軸的水平方位)的變化,存 prefs `gyroDrift`(弧度 / 秒);手機沒平放 / 被碰到(陀螺儀 > 0.05 弧度 / 秒)要重量。看的時候 `corr += driftRate × 經過時間`,繞世界垂直軸轉回去
-- 延遲預測:多登記 TYPE_GYROSCOPE,`onGyro` 平滑轉速;`q ⊗ 轉(轉速 × predictMs)`。設定「轉頭延遲預測」關 / 低 20 / **中 35(預設)**/ 高 50 毫秒(prefs `predict` = 0~3)。轉頭拖在後面 → 調高;停下衝過頭 → 調低
-- 四元數方向弄反會更晃:`HeadFilterTest` 檢查漂移補回來、預測方向
 
 **影片在嵌入框架(iframe)/ 影子元件裡**(`WebPresentation.VIDEO_AGENT`,2.0.167):使用者回報有網站(黃果短劇 duanju.one)面板沒有進度條、快進 10 秒沒用、拍兩下會叫出網站自己的按鈕列(= 找不到影片、改成點畫面中央)。evaluateJavascript 只跑在最外層,播放器在別的網域的框架裡就找不到 `<video>`
 - 每個網頁和框架一開始放 `VIDEO_AGENT`(addDocumentStartJavaScript,全部網域):`__vrFind()` 也找影子元件(沒有一般 video 時每 5 秒掃一次);框架裡有影片就每秒 postMessage 給最外層(秒數、長度、暫停、大小),收到指令(toggle / play / pause / seekBy / seekTo / speed)就照做、馬上再回報;最外層記住播放中 / 最大的那個框架,`__vrKid()`(3 秒內的回報)、`__vrSend()`
@@ -131,9 +124,9 @@
 - 說話時影片音量用 JS 設 `video.volume` 0.2,說完回 1.0
 - 只告訴她影片標題和播放時間,**不送畫面**(使用者擔心免費額度)
 - 使用者 2026-12 說「先暫定這樣,告一段落」:等他實際用一陣子再回報(位置、聲音、雜音)
-- **2026-12-15 改版**(使用者:Gemini 語音太慢、不要字幕、拍兩下開始聽時要有提示):
+- **2026-12-15 改版 2.0.173**(使用者:Gemini 語音太慢、不要字幕、拍兩下開始聽時要有提示):
   - 聲音預設 **離線女聲**(`OfflineVoice`:sherpa-onnx 2.0.4 + MeloTTS 中文 `csukuangfj/vits-melo-tts-zh_en` 的 model.int8.onnx,約 60MB,第一次用時從 huggingface.co 下載到 `filesDir/tts/melo`,之後不用網路;下載好之前用手機語音)。Gemini 的 6 個聲音仍可選(`CinemaMate.VOICES` 第一個是 `offline`,prefs `gfVoice` 預設 offline)
-  - sherpa-onnx AAR 由 build.yml 從 huggingface.co(csukuangfj2/sherpa-onnx-libs)下載到 `app/libs`(.gitignore);`abiFilters` arm64-v8a、armeabi-v7a。雲端開發環境可以讀 huggingface.co 的 API / 小檔,但大檔在 us.aws.cdn.hf.co 被擋 → 本機只用 sherpa-onnx 原始碼的 `kotlin-api/Tts.kt` 當替身檢查編譯
+  - sherpa-onnx AAR 由 build.yml 從 huggingface.co(csukuangfj2/sherpa-onnx-libs)下載到 `app/libs`(.gitignore);`abiFilters` arm64-v8a、armeabi-v7a,`useLegacyPackaging = true`(原生程式壓縮放進 APK;不壓縮時 APK 約 65MB)。雲端開發環境可以讀 huggingface.co 的 API / 小檔,但大檔在 us.aws.cdn.hf.co 被擋 → 本機只用 sherpa-onnx 原始碼的 `kotlin-api/Tts.kt` 當替身檢查編譯
   - 字幕不畫了(`SHOW_CAPTION = false`,程式留著)。狀態 `onState`:聽你說話 = 震一下 + 畫面中央紅色麥克風(`drawCompIcon`)、想 = 三個點、說話 / 沒事 = 收起;非看不可的訊息(沒有金鑰、下載聲音)用 `notice` → 畫面中央短暫文字
   - 語音辨識先用手機離線辨識(`EXTRA_PREFER_OFFLINE`);沒有中文離線語言包 / 網路類錯誤(12、13、2、4)→ 記住 prefs `asrOnline` 改線上
   - 回答內容還是 Gemini 想(手機跑不動中文大模型),約 3 秒
@@ -158,6 +151,7 @@
   - 捏的判斷:拇指尖到食指尖 ÷ 手掌長 < 0.30、食指伸出、拇指碰的是指尖不是指節、停 0.1 秒,用 MediaPipe 的 3D 座標 → 握拳不會被當成捏
   - VR180 用手操作(原生 MediaPipe tasks-vision 0.10.14、App 內建模型、APK 變 33MB):紅點位置試過兩指中間(亂跑)、拇指尖(握手時移動)、手掌中心(擋在手裡)、手把前端;手的樣子試過發光手(突兀)和鏡頭剪下的真實的手(顏色不對),使用者覺得發光手較好;鏡頭跟著頭轉,要用感應器扣掉頭的轉動;疊加層兩眼同位置會雙影,要放到約 0.6 公尺;隨時偵測手機會燙 → 改成面板「手開 / 手關」;可顯示兩隻手
   - 結論:手機鏡頭在 VR 盒子裡視野窄、手要一直舉著、紅點不夠穩,不如藍牙手把
+- **陀螺儀漂移校正、轉頭延遲預測**:2.0.169 試作(參考 sinnoken/cardboard-vr180),2.0.174 刪除。小米 9 平放量到每分鐘 0 度(遊戲用旋轉向量靜止時自己會校正);延遲預測在 VR180 看不出差別(App 自己畫,延遲本來就小)。熱氣球導覽轉頭會拖,是 3D 地圖網頁畫一張要比較久,不是感應器;提過「時間扭曲」(新畫面還沒好之前先把上一張依頭轉的角度移過去),使用者說先不要。程式在 commit 0ff94a4(HeadFilter.kt、設定頁兩項)
 - **擷取 YouTube App 畫面放進自己的 VR**:延遲大、容易暈,而且 YouTube App 本身就有 VR 模式,不做
 
 ## 6. Google 地圖金鑰與費用

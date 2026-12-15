@@ -32,6 +32,8 @@ android {
     buildTypes {
         release { isMinifyEnabled = false }
     }
+    // 原生程式(離線語音)壓縮後放進 APK,下載比較小(預設不壓縮,APK 會變成約 65MB)
+    packaging { jniLibs { useLegacyPackaging = true } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
