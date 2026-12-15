@@ -3,30 +3,42 @@ package com.cck.vrweb
 import android.content.Context
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsMatchaModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 小慧的離線聲音:sherpa-onnx + MeloTTS 中文女聲(csukuangfj/vits-melo-tts-zh_en 壓縮版,約 60MB)。
+ * 小慧的離線聲音:sherpa-onnx + Matcha 中文女聲(csukuangfj/matcha-icefall-zh-baker)+ vocos 聲碼器,約 130MB。
  * 使用者說 Gemini 語音太慢 → 改在手機上合成,不用網路(第一次要下載模型,之後都不用)。
- * 模型放在 filesDir/tts/melo;合成在呼叫者的背景執行緒(CinemaMate 的 io)。
+ * 2.0.173 先用 MeloTTS(vits-melo-tts-zh_en):聲音自然但太慢(小米 9 第一句要 8~12 秒;
+ * 官方在 Raspberry Pi 4 量的 RTF:Melo 2.5、Matcha 0.39)→ 2.0.178 換成 Matcha。
+ * 模型放在 filesDir/tts/matcha;合成在呼叫者的背景執行緒(CinemaMate 的 io)。
  */
 class OfflineVoice(private val ctx: Context) {
     companion object {
-        private const val BASE = "https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/resolve/main/"
-        /** 檔名 → 大約大小(MB,下載進度用) */
+        private const val HF = "https://huggingface.co/csukuangfj/matcha-icefall-zh-baker/resolve/main/"
+        /** 存檔名 → 下載網址(聲碼器只放在 sherpa-onnx 的 GitHub Releases) */
         private val FILES = listOf(
-            "model.int8.onnx" to 53, "lexicon.txt" to 7, "tokens.txt" to 0,
-            "date.fst" to 0, "phone.fst" to 0, "number.fst" to 0, "new_heteronym.fst" to 0,
+            "model-steps-3.onnx" to HF + "model-steps-3.onnx",
+            "lexicon.txt" to HF + "lexicon.txt",
+            "tokens.txt" to HF + "tokens.txt",
+            "date.fst" to HF + "date.fst",
+            "phone.fst" to HF + "phone.fst",
+            "number.fst" to HF + "number.fst",
+            "vocos-22khz-univ.onnx" to "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-22khz-univ.onnx",
         )
-        const val TOTAL_MB = 60
+        const val TOTAL_MB = 130
         private const val DONE = ".done"
     }
 
-    private val dir = File(ctx.filesDir, "tts/melo")
+    private val dir = File(ctx.filesDir, "tts/matcha")
+
+    init {
+        // 舊版的 MeloTTS 模型(約 60MB)用不到了
+        try { File(ctx.filesDir, "tts/melo").let { if (it.exists()) it.deleteRecursively() } } catch (e: Throwable) {}
+    }
     private var tts: OfflineTts? = null
     @Volatile var downloading = false
         private set
@@ -46,11 +58,11 @@ class OfflineVoice(private val ctx: Context) {
             try {
                 dir.mkdirs()
                 var got = 0L
-                for ((name, _) in FILES) {
+                for ((name, url) in FILES) {
                     val f = File(dir, name)
                     if (f.exists() && f.length() > 0) { got += f.length(); continue }
                     val tmp = File(dir, "$name.part")
-                    val c = URL(BASE + name).openConnection() as HttpURLConnection
+                    val c = URL(url).openConnection() as HttpURLConnection
                     c.connectTimeout = 15000
                     c.readTimeout = 30000
                     c.instanceFollowRedirects = true
@@ -91,12 +103,13 @@ class OfflineVoice(private val ctx: Context) {
             val d = dir.absolutePath
             OfflineTts(null, OfflineTtsConfig(
                 model = OfflineTtsModelConfig(
-                    vits = OfflineTtsVitsModelConfig(
-                        model = "$d/model.int8.onnx", lexicon = "$d/lexicon.txt", tokens = "$d/tokens.txt",
+                    matcha = OfflineTtsMatchaModelConfig(
+                        acousticModel = "$d/model-steps-3.onnx", vocoder = "$d/vocos-22khz-univ.onnx",
+                        lexicon = "$d/lexicon.txt", tokens = "$d/tokens.txt",
                     ),
                     numThreads = 4,
                 ),
-                ruleFsts = "$d/phone.fst,$d/date.fst,$d/number.fst,$d/new_heteronym.fst",
+                ruleFsts = "$d/phone.fst,$d/date.fst,$d/number.fst",
                 maxNumSentences = 1,
             )).also { tts = it }
         } catch (e: Throwable) {

@@ -35,7 +35,7 @@
 | `Updater.kt` | 自動更新(下載 APK,用系統安裝畫面安裝) |
 | `app/src/main/assets/flight.html` | 空中遊覽:Google 3D 地圖飛行、地圖選點、降落街景、散步、VR 轉向邏輯 |
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
-| `OfflineVoice.kt` | 小慧的離線聲音:sherpa-onnx + MeloTTS 中文,第一次用時下載模型 |
+| `OfflineVoice.kt` | 小慧的離線聲音:sherpa-onnx + Matcha 中文女聲 + vocos,第一次用時下載模型(約 130MB) |
 | `tools/check_pages.py` | CI 檢查內建網頁的 JS 語法 |
 
 ## 4. 目前主要行為與參數(調整時改這些地方)
@@ -132,7 +132,8 @@
   - 回答內容還是 Gemini 想(手機跑不動中文大模型),約 3 秒
   - 2.0.176(使用者:有震動和麥克風,但圖示要小一點、下面一點;回話要約 40 秒):圖示 `renderer.hudScale = 0.55`、`hudDown = 0.22`(其他訊息 / 倒數恢復 1、0);Gemini 記住快的模型 prefs `gfTextModel`(8 秒內成功)排第一,每個模型最多等 10 秒、總共 25 秒(原本每個 15 秒、沒記住,一個一個試);離線聲音 `speakOffline` 一句一句合成(`splitSentences`)用 AudioTrack 串流,第一句好就播;小慧出現時 `warmVoice` 先載入模型;設定「小慧回話速度紀錄」(prefs `gf_speed`,最近 10 次:想幾秒、聲音幾秒、試了哪些模型)
   - 2.0.177(使用者:回「Google 忙線中」、沒有聲音也沒替補):Gemini 失敗時小慧用說的(`failLine`,依錯誤:額度 / 斷線 / 忙 / 金鑰),失敗也記進速度紀錄(`recordFail`);全部模型 5xx 時等 1.5 秒再試一輪(還有 5 秒以上才試)
-  - 使用者問能不能用手機上的「Muse AI」App:Android 不能叫別的 App 的 AI 再拿回答,除非它有開放介面或是用某家 AI 的金鑰;請使用者給 Play 連結再查
+  - 2.0.178(使用者的速度紀錄:Gemini 想 0.9~2.3 秒,離線聲音第一句卻要 7.7~11.8 秒;MeloTTS 在小米 9 太慢):`OfflineVoice` 換成 **Matcha 中文女聲**(csukuangfj/matcha-icefall-zh-baker,model-steps-3.onnx + lexicon + tokens + date/phone/number.fst)+ **vocos-22khz-univ.onnx** 聲碼器(只在 github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/,手機直接下載),共約 130MB,存 `filesDir/tts/matcha`,舊的 tts/melo 自動刪。官方 Raspberry Pi 4(4 執行緒)RTF:Melo 2.518、Matcha 0.391。第一句在第一個逗號就切(4 字以上)。Matcha baker 資料集是非商業用途(上架前要換)
+  - 使用者問能不能用手機上的「Muse AI」App(com.facebook.aura,Meta 2026-09 推出的個人 AI 助理):App 不能被別的 App 呼叫;Meta Model API 的 Muse Spark 要付費(每百萬 token 輸入 1.25 / 輸出 4.25 美元,每句約 0.002 美元)、只開放美國開發者 → 先繼續用 Gemini
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 

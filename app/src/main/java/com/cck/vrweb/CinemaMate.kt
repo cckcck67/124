@@ -558,7 +558,8 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         for (ch in text) {
             cur.append(ch)
             val end = ch in "。!?！？;；…~～\n"
-            val comma = ch in ",，、" && cur.length >= 12
+            // 第一句在第一個逗號就切(越短越快出聲),之後的句子到 12 個字以上才在逗號切
+            val comma = ch in ",，、" && cur.length >= (if (out.isEmpty()) 4 else 12)
             if ((end || comma) && cur.trim().length >= 4) { out.add(cur.toString().trim()); cur.clear() }
         }
         if (cur.isNotBlank()) {
