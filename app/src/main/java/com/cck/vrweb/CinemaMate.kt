@@ -267,9 +267,9 @@ class CinemaMate(
                 main.post {
                     busy = false
                     if (reply == null) {
-                        onState(STATE_IDLE)
-                        notice(lastError.ifBlank { "小慧沒有回應,請再試一次" })
-                        unduckSoon()
+                        // 沒想出回答:記進速度紀錄,小慧用說的告訴你(使用者:只顯示「Google 忙線中」、沒有聲音)
+                        recordFail()
+                        say(failLine())
                         return@post
                     }
                     say(reply)
@@ -375,6 +375,13 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
                            deadline: Long = Long.MAX_VALUE): JSONObject? {
         var last = 0
         tries = ""
+        // 全部模型都忙線(5xx):等 1.5 秒再試一輪(只限聊天,而且還有時間)
+        for (round in 0..1) {
+        if (round == 1) {
+            if (!isText || last < 500 || deadline - System.currentTimeMillis() < 5000) break
+            tries += "全部忙線,1.5 秒後再試一輪;"
+            Thread.sleep(1500)
+        }
         for (m in models) {
             if (System.currentTimeMillis() > deadline) { if (last == 0) last = -2; break }
             val t0 = System.currentTimeMillis()
@@ -411,6 +418,7 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
                 break
             }
         }
+        }
         lastError = when {
             last == 429 -> "今天的免費額度用完了,明天再聊"
             last == -1 -> "網路好像斷了"
@@ -438,6 +446,23 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         tSent = 0L
         val a = loadArr("gf_speed").put(line)
         saveArr("gf_speed", a, 10)
+    }
+
+    private fun recordFail() {
+        if (tSent == 0L) return
+        val time = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+        val line = "%s 失敗:%s(等了 %.1f 秒)\n  %s".format(time, lastError, (tThought - tSent) / 1000.0, thinkInfo)
+        tSent = 0L
+        saveArr("gf_speed", loadArr("gf_speed").put(line), 10)
+    }
+
+    /** 沒想出回答時,小慧說的話(不會記進對話) */
+    private fun failLine(): String = when {
+        "額度" in lastError -> "哥,今天聊太多了,Google 的免費額度用完了,明天再陪你聊。"
+        "斷" in lastError -> "哥,網路好像斷了,等一下再跟我說好嗎?"
+        "忙" in lastError || "太慢" in lastError -> "哥,網路有點塞,等一下再問我好嗎?"
+        "金鑰" in lastError -> "哥,金鑰好像不能用了,請到設定看一下。"
+        else -> "哥,我現在連不上,等一下再試試看。"
     }
 
     /** 設定頁:最近 10 次回話各段花的時間(新的在上面) */
