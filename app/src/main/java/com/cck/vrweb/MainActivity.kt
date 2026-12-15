@@ -2070,8 +2070,10 @@ class MainActivity : Activity(), SensorEventListener {
 
     // ---------------- 藍牙拍照遙控器(AB Shutter 這類,兩顆按鈕)----------------
     // 對手機來說是藍牙鍵盤:大顆(iOS)多半送「音量+」,小顆(Android)多半送 Enter(也有送音量+的)。
-    // VR 中:大顆按一下 = 拍盒子兩下(點選 / 播放暫停),小顆按一下 = 叫出 / 收起面板,按住 1 秒 = 置中。
-    // 兩顆送的一樣:按一下 = 點選、連按兩下 = 面板、按住 = 置中。只攔外接的裝置,手機自己的音量鍵照常。
+    // VR 中:大顆按一下 = 拍盒子兩下(點選 / 播放暫停),小顆按一下 = 叫出 / 收起面板,小顆連按兩下 = 置中
+    // (這種遙控器一按就送出按下 + 放開,分不出按住)。兩顆送的一樣:按一下點選、兩下面板、三下置中。
+    // 只攔遙控器;手機自己的音量鍵照常。小米 9 上這種遙控器 InputDevice.isExternal 是 false(使用者回報),
+    // 所以看裝置名稱:手機本身的按鍵叫 gpio-keys / qpnp_pon 這類,設定時記下遙控器的名稱(prefs remoteName)
     // 設定頁「藍牙拍照遙控器」記下兩顆各送什麼(prefs remoteBig / remoteSmall)
     private var menuByButton = false     // 面板是遙控器叫出的(頭抬回來不關)
     private var menuTiltRef = 0f          // 叫出時的低頭角度(紅點上下以此為中心)
@@ -2081,21 +2083,33 @@ class MainActivity : Activity(), SensorEventListener {
     private val remoteTapDone = Runnable {
         val n = remoteTaps
         remoteTaps = 0
-        if (n >= 2) remotePanel() else remoteClick()
+        if (remoteBig() == remoteSmall()) {
+            when { n >= 3 -> remoteRecenter(); n == 2 -> remotePanel(); else -> remoteClick() }
+        } else if (n >= 2) remoteRecenter() else remotePanel()   // 小顆:一下面板、兩下置中
     }
+
+    private fun remoteRecenter() { buzz(); startRecenterCountdown() }
 
     private fun remoteBig() = prefs.getInt("remoteBig", KeyEvent.KEYCODE_VOLUME_UP)
     private fun remoteSmall() = prefs.getInt("remoteSmall", KeyEvent.KEYCODE_ENTER)
 
-    /** 是不是外接遙控器的按鍵(手機自己的按鍵、螢幕鍵盤都不算) */
+    /** 手機本身的按鍵 / 感應器(音量鍵、電源鍵、指紋、觸控…)的裝置名稱 */
+    private val builtInKeys = Regex("gpio|pon|qpnp|keypad|touch|fingerprint|uinput|hall|hbtp|sec_key|ts_|goodix|fts|synaptics",
+        RegexOption.IGNORE_CASE)
+
+    /** 是不是遙控器(不是螢幕鍵盤、不是手機本身的按鍵) */
+    private fun isRemoteDevice(dev: android.view.InputDevice?): Boolean {
+        if (dev == null || dev.isVirtual) return false
+        val name = dev.name ?: ""
+        val saved = prefs.getString("remoteName", "") ?: ""
+        if (saved.isNotEmpty() && name == saved) return true
+        if (Build.VERSION.SDK_INT >= 29 && dev.isExternal) return true
+        return name.isNotEmpty() && !builtInKeys.containsMatchIn(name)
+    }
+
     private fun isRemoteKey(e: KeyEvent): Boolean {
-        val dev = e.device ?: return false
-        if (dev.isVirtual) return false
-        val external = if (Build.VERSION.SDK_INT >= 29) dev.isExternal
-            else !Regex("gpio|pon|qpnp|keypad|touch", RegexOption.IGNORE_CASE).containsMatchIn(dev.name ?: "")
-        if (!external) return false
         val c = e.keyCode
-        return c == remoteBig() || c == remoteSmall()
+        return (c == remoteBig() || c == remoteSmall()) && isRemoteDevice(e.device)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -2108,7 +2122,7 @@ class MainActivity : Activity(), SensorEventListener {
             if (e.repeatCount == 0) {
                 remoteLongFired = false
                 handler.removeCallbacks(remoteLong)
-                handler.postDelayed(remoteLong, REMOTE_LONG_MS)
+                handler.postDelayed(remoteLong, REMOTE_LONG_MS)   // 真的能按住的遙控器:按住 1 秒 = 置中
             }
             return
         }
@@ -2116,14 +2130,12 @@ class MainActivity : Activity(), SensorEventListener {
         handler.removeCallbacks(remoteLong)
         if (remoteLongFired) { remoteLongFired = false; return }
         val big = remoteBig(); val small = remoteSmall()
-        if (big == small) {
-            // 只有一種訊號:數按幾下
-            remoteTaps++
-            handler.removeCallbacks(remoteTapDone)
-            handler.postDelayed(remoteTapDone, REMOTE_TAP_MS)
-            return
-        }
-        if (e.keyCode == small) remotePanel() else remoteClick()
+        // 大顆(兩顆不一樣時):馬上點選,不用等第二下
+        if (big != small && e.keyCode == big) { remoteClick(); return }
+        // 小顆 / 只有一種訊號:數連按幾下(0.4 秒內)
+        remoteTaps++
+        handler.removeCallbacks(remoteTapDone)
+        handler.postDelayed(remoteTapDone, REMOTE_TAP_MS)
     }
 
     /** 等於拍盒子兩下(用按下那一刻的紅點位置) */
@@ -2155,6 +2167,7 @@ class MainActivity : Activity(), SensorEventListener {
         var big = 0
         val log = ArrayList<String>()
         var downAt = 0L
+        var ignored = ""
         fun name(c: Int) = when (c) {
             KeyEvent.KEYCODE_VOLUME_UP -> "音量+"
             KeyEvent.KEYCODE_VOLUME_DOWN -> "音量−"
@@ -2162,13 +2175,13 @@ class MainActivity : Activity(), SensorEventListener {
             else -> KeyEvent.keyCodeToString(c).removePrefix("KEYCODE_")
         }
         fun show() {
-            tv.text = when (step) {
+            tv.text = (if (ignored.isNotEmpty()) "$ignored\n\n" else "") + when (step) {
                 0 -> "先把遙控器和手機藍牙配對好(遙控器出現在藍牙清單、已連線)。\n\n請按一下【大顆按鈕】(iOS)"
                 1 -> "大顆 = ${name(big)}\n\n請按一下【小顆按鈕】(Android)"
                 else -> {
                     val b = remoteBig(); val sm = remoteSmall()
-                    (if (b == sm) "兩顆送的一樣(${name(b)}):\n按一下 = 點選、連按兩下 = 面板、按住 = 置中"
-                    else "大顆 = ${name(b)}:點選 / 播放暫停\n小顆 = ${name(sm)}:叫出 / 收起面板\n按住 1 秒 = 置中") +
+                    (if (b == sm) "兩顆送的一樣(${name(b)}):\n按一下 = 點選、連按兩下 = 面板、連按三下 = 置中"
+                    else "大顆 = ${name(b)}:點選 / 播放暫停\n小顆 = ${name(sm)}:按一下叫出 / 收起面板、連按兩下置中") +
                         "\n\n按按看(只有 VR 中會用來操作):\n" + log.takeLast(6).joinToString("\n")
                 }
             }
@@ -2184,8 +2197,12 @@ class MainActivity : Activity(), SensorEventListener {
             val dev = ev.device
             // 返回鍵照常關閉;螢幕上的虛擬按鍵不算
             if (code == KeyEvent.KEYCODE_BACK || dev == null || dev.isVirtual) return@setOnKeyListener false
-            // 手機自己的音量鍵不算遙控器(照常調音量)
-            if (Build.VERSION.SDK_INT >= 29 && !dev.isExternal) return@setOnKeyListener false
+            // 手機自己的音量鍵不算遙控器(照常調音量);也顯示出來,認錯時查得到
+            if (!isRemoteDevice(dev)) {
+                if (ev.action == KeyEvent.ACTION_DOWN) { ignored = "(收到 ${name(code)},裝置「${dev.name}」當成手機本身的按鍵)"; show() }
+                return@setOnKeyListener false
+            }
+            ignored = ""
             if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount == 0) {
                 downAt = SystemClock.uptimeMillis()
                 when (step) {
@@ -2200,7 +2217,7 @@ class MainActivity : Activity(), SensorEventListener {
             } else if (ev.action == KeyEvent.ACTION_UP && step == 2) {
                 val held = (SystemClock.uptimeMillis() - downAt) / 1000.0
                 val which = when (code) { remoteBig() -> "大顆"; remoteSmall() -> "小顆"; else -> "其他按鍵" }
-                log.add("%s(%s)按 %.2f 秒%s".format(which, name(code), held, if (held * 1000 >= REMOTE_LONG_MS) " = 按住" else ""))
+                log.add("%s(%s)按 %.2f 秒,裝置:%s".format(which, name(code), held, dev.name ?: "?"))
             }
             show()
             true
