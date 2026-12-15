@@ -85,6 +85,8 @@ class MainActivity : Activity(), SensorEventListener {
         val KNOCK_NAMES = arrayOf("高(輕拍就有反應)", "中", "低(要拍用力一點)")
 
         const val SENSOR_PERIOD_US = 10_000   // 頭部感應器約每秒 100 次,在背景執行緒處理
+        const val REMOTE_LONG_MS = 1000L      // 藍牙遙控器:按住多久算「按住」(置中)
+        const val REMOTE_TAP_MS = 400L        //           只有一種訊號時,連按兩下的間隔
 
         // 低頭控制面板(單位:弧度,以水平線為準)
         // 叫出面板的角度(弧度,相對於正前方)
@@ -486,6 +488,8 @@ class MainActivity : Activity(), SensorEventListener {
             })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
+            addRow(settingRow("藍牙拍照遙控器(VR 中點選、叫出面板、置中):" +
+                    if (prefs.contains("remoteSmall")) "已設定,按這裡測試" else "按這裡設定") { showRemoteSetup() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
             val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
             addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
@@ -2064,6 +2068,150 @@ class MainActivity : Activity(), SensorEventListener {
         }
     }
 
+    // ---------------- 藍牙拍照遙控器(AB Shutter 這類,兩顆按鈕)----------------
+    // 對手機來說是藍牙鍵盤:大顆(iOS)多半送「音量+」,小顆(Android)多半送 Enter(也有送音量+的)。
+    // VR 中:大顆按一下 = 拍盒子兩下(點選 / 播放暫停),小顆按一下 = 叫出 / 收起面板,按住 1 秒 = 置中。
+    // 兩顆送的一樣:按一下 = 點選、連按兩下 = 面板、按住 = 置中。只攔外接的裝置,手機自己的音量鍵照常。
+    // 設定頁「藍牙拍照遙控器」記下兩顆各送什麼(prefs remoteBig / remoteSmall)
+    private var menuByButton = false     // 面板是遙控器叫出的(頭抬回來不關)
+    private var menuTiltRef = 0f          // 叫出時的低頭角度(紅點上下以此為中心)
+    private var remoteLongFired = false
+    private var remoteTaps = 0
+    private val remoteLong = Runnable { remoteLongFired = true; buzz(); startRecenterCountdown() }
+    private val remoteTapDone = Runnable {
+        val n = remoteTaps
+        remoteTaps = 0
+        if (n >= 2) remotePanel() else remoteClick()
+    }
+
+    private fun remoteBig() = prefs.getInt("remoteBig", KeyEvent.KEYCODE_VOLUME_UP)
+    private fun remoteSmall() = prefs.getInt("remoteSmall", KeyEvent.KEYCODE_ENTER)
+
+    /** 是不是外接遙控器的按鍵(手機自己的按鍵、螢幕鍵盤都不算) */
+    private fun isRemoteKey(e: KeyEvent): Boolean {
+        val dev = e.device ?: return false
+        if (dev.isVirtual) return false
+        val external = if (Build.VERSION.SDK_INT >= 29) dev.isExternal
+            else !Regex("gpio|pon|qpnp|keypad|touch", RegexOption.IGNORE_CASE).containsMatchIn(dev.name ?: "")
+        if (!external) return false
+        val c = e.keyCode
+        return c == remoteBig() || c == remoteSmall()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (vrMode && isRemoteKey(event)) { onRemoteKey(event); return true }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun onRemoteKey(e: KeyEvent) {
+        if (e.action == KeyEvent.ACTION_DOWN) {
+            if (e.repeatCount == 0) {
+                remoteLongFired = false
+                handler.removeCallbacks(remoteLong)
+                handler.postDelayed(remoteLong, REMOTE_LONG_MS)
+            }
+            return
+        }
+        if (e.action != KeyEvent.ACTION_UP) return
+        handler.removeCallbacks(remoteLong)
+        if (remoteLongFired) { remoteLongFired = false; return }
+        val big = remoteBig(); val small = remoteSmall()
+        if (big == small) {
+            // 只有一種訊號:數按幾下
+            remoteTaps++
+            handler.removeCallbacks(remoteTapDone)
+            handler.postDelayed(remoteTapDone, REMOTE_TAP_MS)
+            return
+        }
+        if (e.keyCode == small) remotePanel() else remoteClick()
+    }
+
+    /** 等於拍盒子兩下(用按下那一刻的紅點位置) */
+    private fun remoteClick() {
+        knockFirstUptime = SystemClock.uptimeMillis()
+        onBoxDoubleTap()
+    }
+
+    /** 叫出 / 收起面板(不用低頭);網頁紅點模式叫出網頁工具列 */
+    private fun remotePanel() {
+        if (!vrMode || calibrating) return
+        if (menuOpen) { setMenu(false); panelArmed = false; return }
+        if (webCursor) { openWebBar(); return }
+        setMenu(true)
+        menuByButton = true
+        menuTiltRef = if (VrMenu.lying) -sensorDown else sensorDown
+        renderer.cursorX = 0.5f
+        renderer.cursorY = (VrMenu.Y0 + VrMenu.Y1) / 2f
+    }
+
+    /** 設定頁:按鍵測試。先按大顆、再按小顆,記下各送什麼;之後每按一下都顯示收到什麼 */
+    private fun showRemoteSetup() {
+        val tv = TextView(this).apply {
+            textSize = 18f
+            setTextColor(Hud.TEXT)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        var step = 0          // 0 = 等大顆、1 = 等小顆、2 = 測試
+        var big = 0
+        val log = ArrayList<String>()
+        var downAt = 0L
+        fun name(c: Int) = when (c) {
+            KeyEvent.KEYCODE_VOLUME_UP -> "音量+"
+            KeyEvent.KEYCODE_VOLUME_DOWN -> "音量−"
+            KeyEvent.KEYCODE_ENTER -> "Enter"
+            else -> KeyEvent.keyCodeToString(c).removePrefix("KEYCODE_")
+        }
+        fun show() {
+            tv.text = when (step) {
+                0 -> "先把遙控器和手機藍牙配對好(遙控器出現在藍牙清單、已連線)。\n\n請按一下【大顆按鈕】(iOS)"
+                1 -> "大顆 = ${name(big)}\n\n請按一下【小顆按鈕】(Android)"
+                else -> {
+                    val b = remoteBig(); val sm = remoteSmall()
+                    (if (b == sm) "兩顆送的一樣(${name(b)}):\n按一下 = 點選、連按兩下 = 面板、按住 = 置中"
+                    else "大顆 = ${name(b)}:點選 / 播放暫停\n小顆 = ${name(sm)}:叫出 / 收起面板\n按住 1 秒 = 置中") +
+                        "\n\n按按看(只有 VR 中會用來操作):\n" + log.takeLast(6).joinToString("\n")
+                }
+            }
+        }
+        show()
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("藍牙拍照遙控器")
+            .setView(tv)
+            .setPositiveButton("完成", null)
+            .setNeutralButton("重新設定", null)
+            .create()
+        dlg.setOnKeyListener { _, code, ev ->
+            val dev = ev.device
+            // 返回鍵照常關閉;螢幕上的虛擬按鍵不算
+            if (code == KeyEvent.KEYCODE_BACK || dev == null || dev.isVirtual) return@setOnKeyListener false
+            // 手機自己的音量鍵不算遙控器(照常調音量)
+            if (Build.VERSION.SDK_INT >= 29 && !dev.isExternal) return@setOnKeyListener false
+            if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount == 0) {
+                downAt = SystemClock.uptimeMillis()
+                when (step) {
+                    0 -> { big = code; step = 1 }
+                    1 -> {
+                        prefs.edit().putInt("remoteBig", big).putInt("remoteSmall", code)
+                            .putString("remoteName", dev.name ?: "").apply()
+                        step = 2
+                    }
+                    else -> {}
+                }
+            } else if (ev.action == KeyEvent.ACTION_UP && step == 2) {
+                val held = (SystemClock.uptimeMillis() - downAt) / 1000.0
+                val which = when (code) { remoteBig() -> "大顆"; remoteSmall() -> "小顆"; else -> "其他按鍵" }
+                log.add("%s(%s)按 %.2f 秒%s".format(which, name(code), held, if (held * 1000 >= REMOTE_LONG_MS) " = 按住" else ""))
+            }
+            show()
+            true
+        }
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { step = 0; log.clear(); show() }
+        }
+        dlg.setOnDismissListener { hideSystemBars(); if (subScreen && screen == SCREEN_HOME) showSettings() }
+        dlg.show()
+    }
+
     // ---------------- 藍牙搖桿 / 遙控器 ----------------
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -2193,6 +2341,20 @@ class MainActivity : Activity(), SensorEventListener {
         val yt = renderer.mode == VrRenderer.MODE_YT
         val openAt = if (!lying) SIT_OPEN else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
         val closeAt = if (!lying) SIT_CLOSE else if (yt) LIE_CLOSE_YT else if (sphere) LIE_CLOSE else LIE_CLOSE_FLAT
+        // 遙控器小顆按鈕叫出的面板:頭抬回來也不關(再按一次才關),紅點以叫出時的頭為中心
+        if (menuOpen && menuByButton) {
+            var bYaw = az - menuAz
+            if (bYaw > PI) bYaw -= (2 * PI).toFloat()
+            if (bYaw < -PI) bYaw += (2 * PI).toFloat()
+            val bx = (0.5f + bYaw / MENU_YAW_RANGE * (VrMenu.X1 - VrMenu.X0)).coerceIn(VrMenu.X0, VrMenu.X1)
+            val bDir = if (lying) -1f else 1f
+            val by = ((VrMenu.Y0 + VrMenu.Y1) / 2f + bDir * (tilt - menuTiltRef) / MENU_Y_RANGE * (VrMenu.Y1 - VrMenu.Y0))
+                .coerceIn(VrMenu.Y0, VrMenu.Y1)
+            smoothCursor(bx, by)
+            updateMenu(SystemClock.uptimeMillis())
+            redraw()
+            return@Runnable
+        }
         if (!panelArmed && tilt < closeAt) panelArmed = true   // 頭抬回來之後,低頭才會再叫出面板
         if (!menuOpen && tilt > openAt && panelArmed) setMenu(true)
         else if (menuOpen && tilt < closeAt) setMenu(false)
@@ -2608,6 +2770,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun setMenu(open: Boolean) {
         if (menuOpen == open && renderer.showPanel == open) return
+        menuByButton = false
         menuOpen = open
         renderer.showPanel = open
         renderer.showCursor = open   // 紅點只跟著面板出現
