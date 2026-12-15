@@ -293,6 +293,9 @@ class VrRenderer(
     @Volatile var gap = 0.1f
     @Volatile var panelDepth = 0f   // 面板距離:兩眼面板往中間移(正 = 看起來較近,佔單眼寬度比例)
     @Volatile var showHud = false   // 畫面正中央的倒數數字
+    /** 中央小框的大小倍率、往下移多少(佔畫面高度):小慧的麥克風 / 三個點用小一點、下面一點 */
+    @Volatile var hudScale = 1f
+    @Volatile var hudDown = 0f
     // VR 檢測:畫檢測圖(CalibArt)取代網頁;calibFrame = 用平面模式的畫面大小 / 高低(量畫面大小用)
     @Volatile var calib = false
     @Volatile var calibFrame = false
@@ -1041,8 +1044,10 @@ class VrRenderer(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, hudTex)
         GLES20.glUniform1i(oHud, 2)
         // 倒數數字:正中央的正方形
-        val hw = HUD_H * pageH / pageW / 2f
-        GLES20.glUniform4f(oHudRect, 0.5f - hw, 0.5f - HUD_H / 2f, 0.5f + hw, 0.5f + HUD_H / 2f)
+        val hh = HUD_H * hudScale
+        val hw = hh * pageH / pageW / 2f
+        val cyHud = 0.5f - hudDown   // 著色器座標 y 向上
+        GLES20.glUniform4f(oHudRect, 0.5f - hw, cyHud - hh / 2f, 0.5f + hw, cyHud + hh / 2f)
         GLES20.glUniform1f(oShowHud, if (hud) 1f else 0f)
         bindQuad(oPos, oUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)

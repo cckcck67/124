@@ -473,6 +473,13 @@ class MainActivity : Activity(), SensorEventListener {
             addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
             addRow(settingRow("小慧的聲音:" + CinemaMate.voiceLabel(companion.voice()) + "(點一下選擇、試聽)") { chooseCompanionVoice() })
             addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
+            addRow(settingRow("小慧回話速度紀錄(哪一段比較慢)") {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("小慧回話速度(最近 10 次)")
+                    .setMessage(companion.speedLog())
+                    .setPositiveButton("好", null)
+                    .create().apply { setOnDismissListener { hideSystemBars() } }.show()
+            })
             addRow(settingRow("Gemini 金鑰(電影院陪看):" +
                     if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
             addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
@@ -2800,6 +2807,8 @@ class MainActivity : Activity(), SensorEventListener {
     /** 畫面正中央的提示(兩行);hideAfter > 0 時自動消失 */
     private fun showMessage(line1: String, line2: String, hideAfter: Long = 0L) {
         handler.removeCallbacks(hideMsg)
+        renderer.hudScale = 1f
+        renderer.hudDown = 0f
         renderer.updateHud { b ->
             b.eraseColor(0)
             val c = Canvas(b)
@@ -2841,6 +2850,9 @@ class MainActivity : Activity(), SensorEventListener {
     private fun drawCompIcon(mic: Boolean) {
         handler.removeCallbacks(hideMsg)
         compIconShown = true
+        // 使用者:圖示小一點、下面一點(不擋影片中央)
+        renderer.hudScale = 0.55f
+        renderer.hudDown = 0.22f
         renderer.updateHud { b ->
             b.eraseColor(0)
             val c = Canvas(b)
@@ -3160,6 +3172,8 @@ class MainActivity : Activity(), SensorEventListener {
             if (left <= 0) return
             val n = ((left + 999) / 1000).toInt()
             renderer.updateHud { b -> drawCountdown(b, n) }
+            renderer.hudScale = 1f
+            renderer.hudDown = 0f
             renderer.showHud = true
             handler.postDelayed(this, (left - (n - 1) * 1000L).coerceIn(20L, 1000L))
         }

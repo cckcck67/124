@@ -176,6 +176,7 @@ class CinemaMate(
         main.removeCallbacks(poseTimer)
         if (vis) {
             if (photos.isEmpty()) loadPhotos()
+            warmVoice()
             main.postDelayed(poseTimer, POSE_MS)
         } else stop()
     }
@@ -241,6 +242,7 @@ class CinemaMate(
         val t = heard.trim(); heard = ""
         if (t.isEmpty()) { setCaption(""); onState(STATE_IDLE); unduckSoon(); return }
         onState(STATE_THINK)
+        tSent = SystemClock.uptimeMillis()
         ask(t)
     }
 
@@ -260,6 +262,8 @@ class CinemaMate(
             } catch (e: Exception) {}
             io.execute {
                 val reply = try { gemini(userText, title, sec) } catch (e: Exception) { null }
+                tThought = SystemClock.uptimeMillis()
+                thinkInfo = tries
                 main.post {
                     busy = false
                     if (reply == null) {
@@ -311,7 +315,7 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt(title, sec)))))
             .put("contents", contents)
             .put("generationConfig", gc)
-        val res = callModels(textModels, body, true, 15000) ?: return null
+        val res = callModels(textModels, body, true, 10000, System.currentTimeMillis() + 25000) ?: return null
         val text = res.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
             ?.let { p -> (0 until p.length()).joinToString("") { p.optJSONObject(it)?.optString("text") ?: "" } } ?: return null
         val o = JSONObject(text)
@@ -346,8 +350,11 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
             .map { it.getString("name") }
         fun ver(n: String) = Regex("gemini-(\\d+(?:\\.\\d+)?)").find(n)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
         fun score(n: String) = (if (Regex("preview|exp").containsMatchIn(n)) 0f else 100f) + ver(n) * 10 + (if ("lite" in n) 3f else 0f)
+        // 上次成功又快的模型排第一(使用者回報回話要 40 秒:一個一個模型試、每個等 15 秒)
+        val okText = prefs.getString("gfTextModel", "") ?: ""
         textModels = names.filter { Regex("gemini-.*flash").containsMatchIn(it) && !Regex("tts|image|audio|live|embed|thinking").containsMatchIn(it) }
-            .sortedByDescending { score(it) }.ifEmpty { listOf("models/gemini-2.5-flash-lite", "models/gemini-2.5-flash") }
+            .sortedByDescending { score(it) + (if (it == okText) 1000f else 0f) }
+            .ifEmpty { listOf("models/gemini-2.5-flash-lite", "models/gemini-2.5-flash") }
         // 語音模型:flash 優先(pro 免費方案沒有額度);上次成功的排第一(和之前聊天頁一樣)
         val okTts = prefs.getString("gfTtsModel", "") ?: ""
         ttsModels = names.filter { "tts" in it }
@@ -361,9 +368,16 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         else listOf(JSONObject().put("thinkingBudget", 0), null)
     }
 
-    private fun callModels(models: List<String>, body: JSONObject, isText: Boolean, timeoutMs: Int): JSONObject? {
+    /** 這次問 Gemini 試了哪些模型、各花幾秒(速度紀錄用) */
+    @Volatile private var tries = ""
+
+    private fun callModels(models: List<String>, body: JSONObject, isText: Boolean, timeoutMs: Int,
+                           deadline: Long = Long.MAX_VALUE): JSONObject? {
         var last = 0
+        tries = ""
         for (m in models) {
+            if (System.currentTimeMillis() > deadline) { if (last == 0) last = -2; break }
+            val t0 = System.currentTimeMillis()
             val vars = if (isText) thinkVariants(m) else listOf(null)
             var vi = if (isText) prefs.getInt("gfThink_$m", 0).coerceIn(0, vars.size - 1) else 0
             var busyRetry = 0
@@ -381,13 +395,17 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
                     c.outputStream.use { it.write(b.toString().toByteArray()) }
                     code = c.responseCode
                     text = (if (code == 200) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
-                } catch (e: java.net.SocketTimeoutException) { last = -2; break }
-                catch (e: Exception) { last = -1; break }
+                } catch (e: java.net.SocketTimeoutException) { last = -2; tries += m.removePrefix("models/") + " 逾時 " + secs(t0) + ";"; break }
+                catch (e: Exception) { last = -1; tries += m.removePrefix("models/") + " 連不上;"; break }
                 if (code == 200) {
                     if (isText && prefs.getInt("gfThink_$m", 0) != vi) prefs.edit().putInt("gfThink_$m", vi).apply()
+                    // 回得快(10 秒內)就記住,下次先用這個
+                    if (isText && System.currentTimeMillis() - t0 < 8000) prefs.edit().putString("gfTextModel", m).apply()
+                    tries += m.removePrefix("models/") + " 成功 " + secs(t0)
                     return JSONObject(text)
                 }
                 last = code
+                tries += m.removePrefix("models/") + " 錯誤$code " + secs(t0) + ";"
                 if (code == 400 && vi < vars.size - 1) { vi++; continue }
                 if (code >= 500 && busyRetry++ < 1) { Thread.sleep(800); continue }
                 break
@@ -403,8 +421,34 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         return null
     }
 
+    private fun secs(t0: Long) = "%.1f 秒".format((System.currentTimeMillis() - t0) / 1000.0)
+
+    // ---------------- 回話速度紀錄(設定頁可以看) ----------------
+    // 說完話(送出)→ Gemini 想好 → 聲音開始,每段花多久;最近 10 次
+    private var tSent = 0L
+    private var tThought = 0L
+    private var thinkInfo = ""
+
+    private fun recordSpeed(voiceStart: Long, how: String) {
+        if (tSent == 0L) return
+        val time = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.TAIWAN).format(java.util.Date())
+        val think = (tThought - tSent) / 1000.0
+        val voice = (voiceStart - tThought) / 1000.0
+        val line = "%s 共 %.1f 秒:想 %.1f 秒、聲音 %.1f 秒(%s)\n  %s".format(time, think + voice, think, voice, how, thinkInfo)
+        tSent = 0L
+        val a = loadArr("gf_speed").put(line)
+        saveArr("gf_speed", a, 10)
+    }
+
+    /** 設定頁:最近 10 次回話各段花的時間(新的在上面) */
+    fun speedLog(): String {
+        val a = loadArr("gf_speed")
+        if (a.length() == 0) return "還沒有紀錄,和小慧說幾句話後再來看"
+        return (a.length() - 1 downTo 0).joinToString("\n\n") { a.optString(it) }
+    }
+
     // ---------------- 說話 ----------------
-    private var track: AudioTrack? = null
+    @Volatile private var track: AudioTrack? = null
     private val speakDone = Runnable { finishSpeaking() }
 
     private fun say(reply: String, fromPreview: Boolean = false) {
@@ -414,11 +458,13 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
         if (photos.size > 1) { poseIdx = (poseIdx + 1) % photos.size; redraw() }
         val useOffline = voice() == OFFLINE
         if (useOffline && !offline.ready()) downloadVoice()
+        if (useOffline && offline.ready()) { io.execute { speakOffline(reply) }; return }
         io.execute {
             val pcm = try { if (useOffline) offline.synth(reply) else synth(reply) } catch (e: Throwable) { null }
             main.post {
                 if (!speaking) return@post
                 onState(STATE_SPEAK)
+                recordSpeed(SystemClock.uptimeMillis(), if (pcm == null) "手機語音" else "Gemini 語音")
                 if (pcm == null) { nativeSay(reply) { main.post { finishSpeaking() } }; return@post }
                 val (data, rate) = pcm
                 try {
@@ -437,6 +483,70 @@ ${if (facts.length() > 0) (0 until facts.length()).joinToString("\n") { "- " + f
                 } catch (e: Exception) { nativeSay(reply) { main.post { finishSpeaking() } } }
             }
         }
+    }
+
+    /**
+     * 離線聲音一句一句來(背景執行緒):第一句合成好就開始播,後面的邊播邊合成
+     * (整段合成完才播,長一點的回答要等好幾秒)
+     */
+    private fun speakOffline(reply: String) {
+        var t: AudioTrack? = null
+        var written = 0L
+        try {
+            for (part in splitSentences(reply)) {
+                if (!speaking) break
+                val pcm = offline.synth(part) ?: continue
+                val (data, rate) = pcm
+                if (t == null) {
+                    t = AudioTrack.Builder()
+                        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setBufferSizeInBytes(rate * 2 * 20)   // 20 秒:下一句合成時前一句照常播
+                        .build()
+                    track = t
+                    t.play()
+                    val now = SystemClock.uptimeMillis()
+                    main.post { if (speaking) { onState(STATE_SPEAK); recordSpeed(now, "離線語音") } }
+                }
+                if (!speaking) break
+                t?.write(data, 0, data.size)
+                written += data.size
+            }
+            if (t == null) {   // 一句都合成不出來:改用手機語音
+                main.post { if (speaking) { onState(STATE_SPEAK); recordSpeed(SystemClock.uptimeMillis(), "手機語音"); nativeSay(reply) { main.post { finishSpeaking() } } } }
+                return
+            }
+            // 等最後一句播完
+            val tr: AudioTrack = t
+            while (speaking && tr.playbackHeadPosition < written) Thread.sleep(50)
+        } catch (e: Throwable) {}
+        main.post { finishSpeaking() }
+    }
+
+    /** 依標點切成一句一句(太短的併到下一句,太長的在逗號切) */
+    private fun splitSentences(text: String): List<String> {
+        val out = ArrayList<String>()
+        val cur = StringBuilder()
+        for (ch in text) {
+            cur.append(ch)
+            val end = ch in "。!?！？;；…~～\n"
+            val comma = ch in ",，、" && cur.length >= 12
+            if ((end || comma) && cur.trim().length >= 4) { out.add(cur.toString().trim()); cur.clear() }
+        }
+        if (cur.isNotBlank()) {
+            if (cur.trim().length < 4 && out.isNotEmpty()) out[out.size - 1] = out.last() + cur.toString().trim()
+            else out.add(cur.toString().trim())
+        }
+        return out
+    }
+
+    /** 小慧出現時先在背景載入離線聲音(第一次載入要幾秒),第一句話就不用等 */
+    private fun warmVoice() {
+        if (voice() != OFFLINE || !offline.ready()) return
+        io.execute { try { offline.synth("嗯") } catch (e: Throwable) {} }
     }
 
     /** Gemini 語音 → 16 位元 PCM(切掉結尾的底噪、頭尾淡入淡出);失敗回傳 null */

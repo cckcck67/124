@@ -130,6 +130,7 @@
   - 字幕不畫了(`SHOW_CAPTION = false`,程式留著)。狀態 `onState`:聽你說話 = 震一下 + 畫面中央紅色麥克風(`drawCompIcon`)、想 = 三個點、說話 / 沒事 = 收起;非看不可的訊息(沒有金鑰、下載聲音)用 `notice` → 畫面中央短暫文字
   - 語音辨識先用手機離線辨識(`EXTRA_PREFER_OFFLINE`);沒有中文離線語言包 / 網路類錯誤(12、13、2、4)→ 記住 prefs `asrOnline` 改線上
   - 回答內容還是 Gemini 想(手機跑不動中文大模型),約 3 秒
+  - 2.0.175(使用者:有震動和麥克風,但圖示要小一點、下面一點;回話要約 40 秒):圖示 `renderer.hudScale = 0.55`、`hudDown = 0.22`(其他訊息 / 倒數恢復 1、0);Gemini 記住快的模型 prefs `gfTextModel`(8 秒內成功)排第一,每個模型最多等 10 秒、總共 25 秒(原本每個 15 秒、沒記住,一個一個試);離線聲音 `speakOffline` 一句一句合成(`splitSentences`)用 AudioTrack 串流,第一句好就播;小慧出現時 `warmVoice` 先載入模型;設定「小慧回話速度紀錄」(prefs `gf_speed`,最近 10 次:想幾秒、聲音幾秒、試了哪些模型)
 
 **網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
 
