@@ -127,6 +127,14 @@ class WebPresentation(
         } catch (e: Throwable) {}
     }
 
+    /** 每個網頁和框架都放進找影片 / 轉交指令的小程式(影片在嵌入框架裡時,面板才控制得到) */
+    private fun addVideoAgent() {
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+                WebViewCompat.addDocumentStartJavaScript(webView, VIDEO_AGENT, setOf("*"))
+        } catch (e: Throwable) {}
+    }
+
     /** 依要前往的網址切換身分;有改變回傳 true(之後的載入才會套用) */
     private fun applyUa(url: String?): Boolean {
         val want = if (isYouTube(url)) mobileUa else appUa
@@ -210,6 +218,7 @@ class WebPresentation(
         // YouTube:不讓網頁自己用手機陀螺儀轉動 VR 影片視角(改由 App 依頭部方向控制)
         blockOrientation(webView)
         applyAdScript()
+        addVideoAgent()
         // 不在每次連線附上 App 名稱(X-Requested-With),網站較難認出是 App 內的網頁
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
@@ -401,7 +410,7 @@ class WebPresentation(
 
     /** 回傳 null = 找不到影片 */
     fun videoStatus(cb: (VideoStatus?) -> Unit) {
-        js("(function(){$FIND_VIDEO if(!v)return null;" +
+        js("(function(){$FIND_VIDEO if(!v){$KID if(k)return [k.cur,k.dur,k.paused?1:0];return null;}" +
                 "return [v.currentTime,isFinite(v.duration)?v.duration:0,v.paused?1:0];})()") { r ->
             val st = try {
                 if (r == null || r == "null") null else JSONArray(r).let {
@@ -414,25 +423,25 @@ class WebPresentation(
 
     /** 快進/倒退秒數;找不到影片時改用左右側雙擊 */
     fun seekBy(sec: Int) {
-        js("(function(){$FIND_VIDEO if(!v)return false;" +
+        js("(function(){$FIND_VIDEO if(!v)return !!(window.__vrSend&&__vrSend('seekBy',$sec));" +
                 "v.currentTime=Math.max(0,v.currentTime+($sec));return true;})()") { r ->
             if (r != "true") tap(screenW * (if (sec < 0) 0.2f else 0.8f), screenH * 0.5f, 2)
         }
     }
 
     fun seekTo(fraction: Float) {
-        js("(function(){$FIND_VIDEO if(!v||!isFinite(v.duration))return false;" +
-                "v.currentTime=v.duration*$fraction;return true;})()")
+        js("(function(){$FIND_VIDEO if(!v)return !!(window.__vrSend&&__vrSend('seekTo',$fraction));" +
+                "if(!isFinite(v.duration))return false;v.currentTime=v.duration*$fraction;return true;})()")
     }
 
     /** 繼續播放(VR 置中倒數完) */
     fun play() {
-        js("(function(){$FIND_VIDEO if(v&&v.paused)v.play();})()")
+        js("(function(){$FIND_VIDEO if(!v){if(window.__vrSend)__vrSend('play');return;}if(v.paused)v.play();})()")
     }
 
     /** 播放/暫停;找不到影片時點一下畫面中央 */
     fun togglePlay() {
-        js("(function(){$FIND_VIDEO if(!v)return false;" +
+        js("(function(){$FIND_VIDEO if(!v)return !!(window.__vrSend&&__vrSend('toggle'));" +
                 "if(v.paused)v.play();else v.pause();return true;})()") { r ->
             if (r != "true") tap(screenW * 0.5f, screenH * 0.5f, 1)
         }
@@ -469,7 +478,8 @@ class WebPresentation(
 
     /** 暫停網頁裡所有影片(回首頁時) */
     fun pauseAll() {
-        js("document.querySelectorAll('video').forEach(function(v){v.pause();})")
+        js("document.querySelectorAll('video').forEach(function(v){v.pause();});" +
+                "if(window.__vrSend)__vrSend('pause');")
     }
 
     /** 執行網頁裡的程式(空中遊覽的指令等),回傳結果字串 */
@@ -518,7 +528,7 @@ class WebPresentation(
 
     /** 播放速度(1 = 正常) */
     fun setSpeed(rate: Float) {
-        js("(function(){$FIND_VIDEO if(v)v.playbackRate=$rate;})()")
+        js("(function(){$FIND_VIDEO if(v)v.playbackRate=$rate;else if(window.__vrSend)__vrSend('speed',$rate);})()")
     }
 
     /** 網頁目前往下捲了多少(CSS 像素) */
@@ -574,9 +584,57 @@ class WebPresentation(
 }
 
 // 找出頁面上最主要的影片:正在播放的優先,其次面積最大的
-private const val FIND_VIDEO =
+private const val FIND_VIDEO_MAIN =
     "var v=null,best=-1;[].forEach.call(document.querySelectorAll('video'),function(x){" +
     "var a=x.offsetWidth*x.offsetHeight+(x.paused?0:1e9);if(x.readyState>0&&a>best){best=a;v=x;}});"
+// 也找藏在影子元件(shadow DOM)裡的影片(VIDEO_AGENT 提供 __vrFind)
+private const val FIND_VIDEO = FIND_VIDEO_MAIN + "if(!v&&window.__vrFind)v=__vrFind();"
+// 主網頁沒有影片時:影片在嵌入框架(iframe)裡,交給框架裡的 VIDEO_AGENT(k = 框架回報的狀態)
+private const val KID = "var k=window.__vrKid&&__vrKid();"
+
+/**
+ * 每個網頁和框架(iframe)一開始就放進去:
+ * - __vrFind():找影片(含影子元件 shadow DOM;找不到一般 <video> 時每 5 秒才掃一次影子元件,不拖慢網頁)
+ * - 框架裡:有影片就每秒把「目前秒數、長度、是否暫停、大小」回報給最外層網頁;收到最外層的指令就照做,做完馬上回報
+ * - 最外層:記住回報的框架(播放中的優先,其次最大的),__vrKid() = 最近 3 秒內的回報,__vrSend(指令, 參數) = 交給那個框架
+ * 原因:有些網站的播放器放在別的網域的框架裡,App 的 evaluateJavascript 只跑在最外層,找不到影片
+ * (使用者回報:面板沒有進度條、快進 10 秒沒用)
+ */
+const val VIDEO_AGENT = """(function(){
+if(window.__vrAgent)return;window.__vrAgent=1;
+var shadowAt=0,shadowV=null;
+function deep(root,out){var e=root.querySelectorAll('*');for(var i=0;i<e.length;i++){var r=e[i].shadowRoot;
+  if(r){var l=r.querySelectorAll('video');for(var j=0;j<l.length;j++)out.push(l[j]);deep(r,out);}}return out;}
+function pick(list){var v=null,best=-1;for(var i=0;i<list.length;i++){var x=list[i];
+  var a=x.offsetWidth*x.offsetHeight+(x.paused?0:1e9);if(x.readyState>0&&a>best){best=a;v=x;}}return v;}
+window.__vrFind=function(){var v=pick(document.querySelectorAll('video'));if(v)return v;
+  var now=Date.now();if(now-shadowAt>5000){shadowAt=now;shadowV=document.body?pick(deep(document,[])):null;}
+  return shadowV&&shadowV.isConnected?shadowV:null;};
+var top=window.top;
+if(window!==top){
+  var report=function(){var v=__vrFind();if(!v)return;try{top.postMessage({__vr:'st',cur:v.currentTime,
+    dur:isFinite(v.duration)?v.duration:0,paused:v.paused,area:v.offsetWidth*v.offsetHeight},'*');}catch(e){}};
+  setInterval(report,1000);
+  window.addEventListener('message',function(e){var d=e.data;if(!d||d.__vr!=='cmd')return;var v=__vrFind();if(!v)return;
+    try{if(d.op==='toggle'){if(v.paused)v.play();else v.pause();}
+    else if(d.op==='play'){if(v.paused)v.play();}
+    else if(d.op==='pause'){v.pause();}
+    else if(d.op==='seekBy'){v.currentTime=Math.max(0,v.currentTime+d.arg);}
+    else if(d.op==='seekTo'){if(isFinite(v.duration))v.currentTime=v.duration*d.arg;}
+    else if(d.op==='speed'){v.playbackRate=d.arg;}}catch(x){}
+    setTimeout(report,100);});
+}else{
+  window.addEventListener('message',function(e){var d=e.data;if(!d||d.__vr!=='st'||!e.source)return;
+    var k=window.__vrKids,now=Date.now(),sc=(d.area||0)+(d.paused?0:1e9);
+    if(!k||now-k.t>2500||k.src===e.source||sc>=k.sc)
+      window.__vrKids={src:e.source,cur:d.cur,dur:d.dur,paused:d.paused,sc:sc,t:now};});
+  window.__vrKid=function(){var k=window.__vrKids;return k&&Date.now()-k.t<3000?k:null;};
+  window.__vrSend=function(op,arg){var k=window.__vrKid();if(!k)return false;
+    try{k.src.postMessage({__vr:'cmd',op:op,arg:arg},'*');}catch(e){return false;}
+    if(op==='toggle')k.paused=!k.paused;else if(op==='pause')k.paused=true;else if(op==='play')k.paused=false;
+    return true;};
+}
+})();"""
 
 private val YOUTUBE_ORIGINS = setOf("https://youtube.com", "https://*.youtube.com", "https://www.youtube-nocookie.com")
 

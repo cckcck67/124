@@ -96,6 +96,11 @@
 - `shouldInterceptRequest` 擋廣告網域(清單在 `AdBlock.HOSTS`,網友回報擋不到時加網域);`shouldOverrideUrlLoading` 擋跳到廣告網站
 - 每個網頁和框架一開始注入 `AdBlock.SCRIPT`:`window.open` 失效、藏浮動小框(影片播放中不掃)、每 1.5 秒找「跳過廣告」按鈕點下;主畫面另由 App 用真的點擊按(`tapSkipButton`)
 
+**影片在嵌入框架(iframe)/ 影子元件裡**(`WebPresentation.VIDEO_AGENT`,2.0.167):使用者回報有網站(黃果短劇 duanju.one)面板沒有進度條、快進 10 秒沒用、拍兩下會叫出網站自己的按鈕列(= 找不到影片、改成點畫面中央)。evaluateJavascript 只跑在最外層,播放器在別的網域的框架裡就找不到 `<video>`
+- 每個網頁和框架一開始放 `VIDEO_AGENT`(addDocumentStartJavaScript,全部網域):`__vrFind()` 也找影子元件(沒有一般 video 時每 5 秒掃一次);框架裡有影片就每秒 postMessage 給最外層(秒數、長度、暫停、大小),收到指令(toggle / play / pause / seekBy / seekTo / speed)就照做、馬上再回報;最外層記住播放中 / 最大的那個框架,`__vrKid()`(3 秒內的回報)、`__vrSend()`
+- `videoStatus / seekBy / seekTo / play / togglePlay / pauseAll / setSpeed` 主網頁沒有影片時改用框架;`videoRect`(VR 畫面裁切)、`endGuard`(播完選單)還是只看主網頁(全螢幕時沒影響)
+- 本機測試:Playwright 兩個假網域(主網頁 + 框架)+ ffmpeg 做的測試影片;假網站要支援 Range 才能跳轉
+
 **定時查網頁**(MainActivity `tick`):影片位置連續 3 次沒變 → 每 `RECT_SLOW_MS`(2 秒)才查;換模式 / 換網頁 / 全螢幕切換時 `refreshCropSoon()` 恢復每 0.4 秒
 
 **電影院陪看(小慧)**(`CinemaMate.kt`;電影院模式 `MODE_CURVE` + 網頁瀏覽 / 我的影片 + VR 時顯示,MainActivity `updateCompanion`)
