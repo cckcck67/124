@@ -46,6 +46,7 @@ class StartupTest {
         findButton(root, "我的影片")!!.performClick()       // 我的影片清單
         a.onBackPressed()
         findButton(root, "設定")!!.performClick()        // 設定頁
+        findButtonStarting(root, "▸ VR 與畫面")!!.performClick()   // 展開「VR 與畫面」分類
         findButtonStarting(root, "VR 檢測")!!.performClick()   // VR 檢測:先問鏡片距離
         org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()!!
             .getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()   // 開始檢測

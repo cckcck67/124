@@ -432,70 +432,103 @@ class MainActivity : Activity(), SensorEventListener {
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(5), 0, dp(5)) })
 
     /** 設定頁(以後的設定都放這裡) */
+    /** 設定頁目前展開的分類(一次只開一類;-1 = 全部收起) */
+    private var settingsOpen = -1
+
+    /**
+     * 設定頁:分類,點一下展開 / 收起(使用者說欄位太多,要把相關的放在一起)。
+     * 子項目縮排在分類下面;改了設定後重畫,同一類保持展開
+     */
     private fun showSettings() {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(16), dp(16))
-            addRow(settingRow("畫質:" + QUALITY_NAMES[quality]) { chooseQuality() })
-            addRow(settingRow("Google 金鑰(空中遊覽):" +
-                    if (prefs.getString("mapsKey", "").isNullOrBlank()) "未設定" else "已設定") { askMapsKey() })
-            addRow(settingRow("拍盒子兩下點選的靈敏度:" + KNOCK_NAMES[prefs.getInt("knock", 1).coerceIn(0, 2)]) {
+        }
+        fun child(text: String, onClick: () -> Unit) {
+            list.addView(settingRow(text, onClick).apply { textSize = 17f },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { setMargins(dp(28), dp(3), 0, dp(3)) })
+        }
+        var idx = 0
+        fun section(title: String, summary: String, rows: () -> Unit) {
+            val i = idx++
+            val open = settingsOpen == i
+            list.addRow(settingRow((if (open) "▾ " else "▸ ") + title + "\n" + summary) {
+                settingsOpen = if (open) -1 else i
+                showSettings()
+            }.apply { setTextColor(Hud.BRIGHT) })
+            if (open) rows()
+        }
+
+        section("VR 與畫面", "畫質、VR 檢測、依影片自動調整") {
+            child("畫質:" + QUALITY_NAMES[quality]) { chooseQuality() }
+            child("VR 檢測(左右間距、鏡片、空隙、畫面大小):" +
+                    if (prefs.getBoolean("calibrated", false)) "已完成,可重新檢測" else "尚未檢測") { startCalibration() }
+            child("依影片自動調整(2D 畫面大小、左右3D 深度、VR180 左右對齊):" +
+                    if (prefs.getBoolean("autoAdjust", true)) "開" else "關") {
+                prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
+                showSettings()
+            }
+        }
+        section("操作方式", "拍盒子兩下、藍牙拍照遙控器") {
+            child("拍盒子兩下點選的靈敏度:" + KNOCK_NAMES[prefs.getInt("knock", 1).coerceIn(0, 2)]) {
                 val dlg = AlertDialog.Builder(this@MainActivity)
                     .setTitle("拍盒子兩下(VR 中代替點選)")
-                    .setSingleChoiceItems(KNOCK_NAMES, prefs.getInt("knock", 1).coerceIn(0, 2)) { d, i ->
-                        prefs.edit().putInt("knock", i).apply()
-                        knockThreshold = KNOCK_LEVELS[i]
+                    .setSingleChoiceItems(KNOCK_NAMES, prefs.getInt("knock", 1).coerceIn(0, 2)) { d, k ->
+                        prefs.edit().putInt("knock", k).apply()
+                        knockThreshold = KNOCK_LEVELS[k]
                         d.dismiss()
                         showSettings()
                     }
                     .create()
                 dlg.setOnDismissListener { hideSystemBars() }
                 dlg.show()
-            })
-            addRow(settingRow("VR 檢測(左右間距、鏡片、空隙、畫面大小):" +
-                    if (prefs.getBoolean("calibrated", false)) "已完成,可重新檢測" else "尚未檢測") { startCalibration() })
-            addRow(settingRow("依影片自動調整(2D 畫面大小、左右3D 深度、VR180 左右對齊):" +
-                    if (prefs.getBoolean("autoAdjust", true)) "開" else "關") {
-                prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
-                showSettings()
-            })
-            addRow(settingRow("DeoVR 影片畫質(用 App 播放器播):" +
-                    if (prefs.getInt("deovrMaxH", 1080) <= 1080) "1080p(建議,不燙不頓)" else "最高(手機解得動的最大)") {
-                prefs.edit().putInt("deovrMaxH", if (prefs.getInt("deovrMaxH", 1080) <= 1080) 4096 else 1080).apply()
-                showSettings()
-            })
-            addRow(settingRow("擋廣告(小窗廣告、彈出視窗、自動按「跳過廣告」):" +
+            }
+            child("藍牙拍照遙控器(VR 中點選、叫出面板、置中):" +
+                    if (prefs.contains("remoteSmall")) "已設定,按這裡測試" else "按這裡設定") { showRemoteSetup() }
+        }
+        section("網頁與影片", "擋廣告、DeoVR 影片畫質") {
+            child("擋廣告(小窗廣告、彈出視窗、自動按「跳過廣告」):" +
                     if (prefs.getBoolean("adBlock", true)) "開" else "關") {
                 val on = !prefs.getBoolean("adBlock", true)
                 prefs.edit().putBoolean("adBlock", on).apply()
                 presentation?.adBlock = on
                 toast(if (on) "擋廣告已開啟,重新整理網頁後生效" else "擋廣告已關閉,重新整理網頁後生效")
                 showSettings()
-            })
-            addRow(settingRow("電影院陪看(小慧):" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() })
-            addRow(settingRow("小慧的聲音:" + CinemaMate.voiceLabel(companion.voice()) + "(點一下選擇、試聽)") { chooseCompanionVoice() })
-            addRow(settingRow("小慧的大小和位置(拉近、放大、高低)") { adjustCompanion() })
-            addRow(settingRow("小慧看畫面(說話時把影片畫面給她看,比較聊得起來):" + if (companion.sees) "開" else "關") {
+            }
+            child("DeoVR 影片畫質(用 App 播放器播):" +
+                    if (prefs.getInt("deovrMaxH", 1080) <= 1080) "1080p(建議,不燙不頓)" else "最高(手機解得動的最大)") {
+                prefs.edit().putInt("deovrMaxH", if (prefs.getInt("deovrMaxH", 1080) <= 1080) 4096 else 1080).apply()
+                showSettings()
+            }
+        }
+        section("空中遊覽", "Google 金鑰:" + if (prefs.getString("mapsKey", "").isNullOrBlank()) "未設定" else "已設定") {
+            child("Google 金鑰:" + if (prefs.getString("mapsKey", "").isNullOrBlank()) "未設定" else "已設定") { askMapsKey() }
+            child("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() }
+        }
+        section("電影院陪看(小慧)", (if (companion.enabled) "開" else "關") + ",聲音、位置、看畫面、Gemini 金鑰") {
+            child("小慧:" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() }
+            child("聲音:" + CinemaMate.voiceLabel(companion.voice()) + "(點一下選擇、試聽)") { chooseCompanionVoice() }
+            child("大小和位置(拉近、放大、高低)") { adjustCompanion() }
+            child("看畫面(說話時把影片畫面給她看,比較聊得起來):" + if (companion.sees) "開" else "關") {
                 prefs.edit().putBoolean("compSee", !companion.sees).apply()
                 showSettings()
-            })
-            addRow(settingRow("小慧回話速度紀錄(哪一段比較慢)") {
+            }
+            child("Gemini 金鑰:" + if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() }
+            child("回話速度紀錄(哪一段比較慢)") {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("小慧回話速度(最近 10 次)")
                     .setMessage(companion.speedLog())
                     .setPositiveButton("好", null)
                     .create().apply { setOnDismissListener { hideSystemBars() } }.show()
-            })
-            addRow(settingRow("Gemini 金鑰(電影院陪看):" +
-                    if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() })
-            addRow(settingRow("藍牙拍照遙控器(VR 中點選、叫出面板、置中):" +
-                    if (prefs.contains("remoteSmall")) "已設定,按這裡測試" else "按這裡設定") { showRemoteSetup() })
-            addRow(settingRow("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() })
-            val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
-            addRow(settingRow("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() })
-            addRow(settingRow("檢查更新(目前版本 ${versionName()})") {
+            }
+        }
+        val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
+        section("其他", "閃退紀錄、檢查更新(目前版本 ${versionName()})") {
+            child("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() }
+            child("檢查更新(目前版本 ${versionName()})") {
                 Updater(this@MainActivity) { hideSystemBars() }.check(manual = true)
-            })
+            }
         }
         showOverlay(hudPage().apply {
             addView(header("設定", true, null))
