@@ -432,6 +432,56 @@ class MainActivity : Activity(), SensorEventListener {
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(0, dp(5), 0, dp(5)) })
 
     /** 設定頁(以後的設定都放這裡) */
+    // ---------------- VR 中的螢幕亮度 ----------------
+    // 長時間高亮度看傷眼睛、手機也熱(使用者要求)。prefs vrBright:-1 = 跟手機設定,1~100 = 固定(百分比)
+    private fun vrBrightnessText(): String {
+        val v = prefs.getInt("vrBright", -1)
+        return if (v < 0) "跟手機設定" else "固定 $v%"
+    }
+
+    /** 進出 VR 時套用 / 恢復(只影響這個 App 的畫面,不改手機的系統設定) */
+    private fun applyVrBrightness(preview: Int? = null) {
+        val v = preview ?: if (vrMode) prefs.getInt("vrBright", -1) else -1
+        val lp = window.attributes
+        lp.screenBrightness = if (v < 0) android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else v.coerceIn(1, 100) / 100f
+        window.attributes = lp
+    }
+
+    /** 拖動時螢幕跟著變亮變暗,看著舒服就好 */
+    private fun chooseVrBrightness() {
+        val cur = prefs.getInt("vrBright", -1)
+        var v = if (cur < 0) 30 else cur
+        val tv = TextView(this).apply { textSize = 17f; setTextColor(Hud.TEXT) }
+        fun label() { tv.text = "VR 中的亮度:$v%(拖動時螢幕會跟著變,看著舒服就好)" }
+        label()
+        val sb = android.widget.SeekBar(this).apply {
+            max = 99; progress = v - 1
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    v = p + 1; label(); applyVrBrightness(v)
+                }
+                override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(s: android.widget.SeekBar?) {}
+            })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+            addView(tv)
+            addView(sb)
+        }
+        applyVrBrightness(v)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("VR 中的亮度")
+            .setView(box)
+            .setPositiveButton("用這個亮度") { _, _ -> prefs.edit().putInt("vrBright", v).apply() }
+            .setNeutralButton("跟手機設定") { _, _ -> prefs.edit().putInt("vrBright", -1).apply() }
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnDismissListener { applyVrBrightness(); hideSystemBars(); showSettings() }
+        dlg.show()
+    }
+
     /** 設定頁目前展開的分類(一次只開一類;-1 = 全部收起) */
     private var settingsOpen = -1
 
@@ -470,7 +520,7 @@ class MainActivity : Activity(), SensorEventListener {
                 showSettings()
             }
         }
-        section("操作方式", "拍盒子兩下、藍牙拍照遙控器") {
+        section("操作方式", "拍盒子兩下") {
             child("拍盒子兩下點選的靈敏度:" + KNOCK_NAMES[prefs.getInt("knock", 1).coerceIn(0, 2)]) {
                 val dlg = AlertDialog.Builder(this@MainActivity)
                     .setTitle("拍盒子兩下(VR 中代替點選)")
@@ -484,8 +534,6 @@ class MainActivity : Activity(), SensorEventListener {
                 dlg.setOnDismissListener { hideSystemBars() }
                 dlg.show()
             }
-            child("藍牙拍照遙控器(VR 中點選、叫出面板、置中):" +
-                    if (prefs.contains("remoteSmall")) "已設定,按這裡測試" else "按這裡設定") { showRemoteSetup() }
         }
         section("網頁與影片", "擋廣告、DeoVR 影片畫質") {
             child("擋廣告(小窗廣告、彈出視窗、自動按「跳過廣告」):" +
@@ -524,6 +572,9 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
         val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
+        section("螢幕亮度", "VR 中:" + vrBrightnessText()) {
+            child("VR 中的亮度:" + vrBrightnessText() + "(點一下調整)") { chooseVrBrightness() }
+        }
         section("其他", "閃退紀錄、檢查更新(目前版本 ${versionName()})") {
             child("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() }
             child("檢查更新(目前版本 ${versionName()})") {
@@ -1778,6 +1829,7 @@ class MainActivity : Activity(), SensorEventListener {
         endShown = false
         presentation?.endGuard(on && screen != SCREEN_FLIGHT)
         vrMode = on
+        applyVrBrightness()
         renderer.vrMode = on
         renderer.showCursor = false
         setMenu(false)
@@ -2107,7 +2159,8 @@ class MainActivity : Activity(), SensorEventListener {
     // (這種遙控器一按就送出按下 + 放開,分不出按住)。兩顆送的一樣:按一下點選、兩下面板、三下置中。
     // 只攔遙控器;手機自己的音量鍵照常。小米 9 上這種遙控器 InputDevice.isExternal 是 false(使用者回報),
     // 所以看裝置名稱:手機本身的按鍵叫 gpio-keys / qpnp_pon 這類,設定時記下遙控器的名稱(prefs remoteName)
-    // 設定頁「藍牙拍照遙控器」記下兩顆各送什麼(prefs remoteBig / remoteSmall)
+    // 用預設對應(大顆 = 音量+、小顆 = Enter;使用者的 i Shutter 就是這樣)。設定頁的設定 / 測試頁 2.0.190 拿掉了
+    // (使用者說沒作用);prefs remoteBig / remoteSmall 以前設過的照樣有效
     private var menuByButton = false     // 面板是遙控器叫出的(頭抬回來不關)
     private var menuTiltRef = 0f          // 叫出時的低頭角度(紅點上下以此為中心)
     private var remoteLongFired = false
@@ -2154,20 +2207,8 @@ class MainActivity : Activity(), SensorEventListener {
         return !builtInKeys.containsMatchIn(name) || isRemoteDevice(e.device)
     }
 
-    /** 最近收到的按鍵(設定頁的遙控器測試顯示,認不出遙控器時查原因) */
-    private val keyLog = ArrayDeque<String>()
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val remote = vrMode && isRemoteKey(event)
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && event.keyCode != KeyEvent.KEYCODE_BACK) {
-            val d = event.device
-            val ext = if (Build.VERSION.SDK_INT >= 29) d?.isExternal?.toString() ?: "?" else "?"
-            val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.TAIWAN).format(java.util.Date())
-            keyLog.addLast("$time ${KeyEvent.keyCodeToString(event.keyCode).removePrefix("KEYCODE_")} 裝置「${d?.name ?: "無"}」" +
-                    "虛擬=${d?.isVirtual} 外接=$ext ${if (!vrMode) "(不在 VR)" else if (remote) "→ 當遙控器" else "→ 沒攔"}")
-            while (keyLog.size > 10) keyLog.removeFirst()
-        }
-        if (remote) { onRemoteKey(event); return true }
+        if (vrMode && isRemoteKey(event)) { onRemoteKey(event); return true }
         return super.dispatchKeyEvent(event)
     }
 
@@ -2208,80 +2249,6 @@ class MainActivity : Activity(), SensorEventListener {
         menuTiltRef = if (VrMenu.lying) -sensorDown else sensorDown
         renderer.cursorX = 0.5f
         renderer.cursorY = (VrMenu.Y0 + VrMenu.Y1) / 2f
-    }
-
-    /** 設定頁:按鍵測試。先按大顆、再按小顆,記下各送什麼;之後每按一下都顯示收到什麼 */
-    private fun showRemoteSetup() {
-        val tv = TextView(this).apply {
-            textSize = 18f
-            setTextColor(Hud.TEXT)
-            setPadding(dp(24), dp(16), dp(24), dp(8))
-        }
-        var step = 0          // 0 = 等大顆、1 = 等小顆、2 = 測試
-        var big = 0
-        val log = ArrayList<String>()
-        var downAt = 0L
-        var ignored = ""
-        fun name(c: Int) = when (c) {
-            KeyEvent.KEYCODE_VOLUME_UP -> "音量+"
-            KeyEvent.KEYCODE_VOLUME_DOWN -> "音量−"
-            KeyEvent.KEYCODE_ENTER -> "Enter"
-            else -> KeyEvent.keyCodeToString(c).removePrefix("KEYCODE_")
-        }
-        fun show() {
-            tv.text = (if (ignored.isNotEmpty()) "$ignored\n\n" else "") + when (step) {
-                0 -> "先把遙控器和手機藍牙配對好(遙控器出現在藍牙清單、已連線)。\n\n請按一下【大顆按鈕】(iOS)"
-                1 -> "大顆 = ${name(big)}\n\n請按一下【小顆按鈕】(Android)"
-                else -> {
-                    val b = remoteBig(); val sm = remoteSmall()
-                    (if (b == sm) "兩顆送的一樣(${name(b)}):\n按一下 = 點選、連按兩下 = 面板、連按三下 = 置中"
-                    else "大顆 = ${name(b)}:點選 / 播放暫停\n小顆 = ${name(sm)}:按一下叫出 / 收起面板、連按兩下置中") +
-                        "\n\n按按看(只有 VR 中會用來操作):\n" + log.takeLast(6).joinToString("\n") +
-                        (if (keyLog.isNotEmpty()) "\n\n最近收到的按鍵(VR 中 / 一般畫面):\n" + keyLog.reversed().joinToString("\n") else "")
-                }
-            }
-        }
-        show()
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("藍牙拍照遙控器")
-            .setView(tv)
-            .setPositiveButton("完成", null)
-            .setNeutralButton("重新設定", null)
-            .create()
-        dlg.setOnKeyListener { _, code, ev ->
-            val dev = ev.device
-            // 返回鍵照常關閉;螢幕上的虛擬按鍵不算
-            if (code == KeyEvent.KEYCODE_BACK || dev == null || dev.isVirtual) return@setOnKeyListener false
-            // 手機自己的音量鍵不算遙控器(照常調音量);也顯示出來,認錯時查得到
-            if (!isRemoteDevice(dev)) {
-                if (ev.action == KeyEvent.ACTION_DOWN) { ignored = "(收到 ${name(code)},裝置「${dev.name}」當成手機本身的按鍵)"; show() }
-                return@setOnKeyListener false
-            }
-            ignored = ""
-            if (ev.action == KeyEvent.ACTION_DOWN && ev.repeatCount == 0) {
-                downAt = SystemClock.uptimeMillis()
-                when (step) {
-                    0 -> { big = code; step = 1 }
-                    1 -> {
-                        prefs.edit().putInt("remoteBig", big).putInt("remoteSmall", code)
-                            .putString("remoteName", dev.name ?: "").apply()
-                        step = 2
-                    }
-                    else -> {}
-                }
-            } else if (ev.action == KeyEvent.ACTION_UP && step == 2) {
-                val held = (SystemClock.uptimeMillis() - downAt) / 1000.0
-                val which = when (code) { remoteBig() -> "大顆"; remoteSmall() -> "小顆"; else -> "其他按鍵" }
-                log.add("%s(%s)按 %.2f 秒,裝置:%s".format(which, name(code), held, dev.name ?: "?"))
-            }
-            show()
-            true
-        }
-        dlg.setOnShowListener {
-            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { step = 0; log.clear(); show() }
-        }
-        dlg.setOnDismissListener { hideSystemBars(); if (subScreen && screen == SCREEN_HOME) showSettings() }
-        dlg.show()
     }
 
     // ---------------- 藍牙搖桿 / 遙控器 ----------------
