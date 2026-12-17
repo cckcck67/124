@@ -54,6 +54,11 @@
 - 飛低下限 `MIN_ABOVE = 40` 公尺(地標頂端上方);面板飛高 / 飛低每次 1.3 倍(MainActivity `bumpFlight`)
 - 到新位置先等 3D 地圖成形(`gmp-steadychange`,最多 10 秒)
 
+**畫質加強**(VrRenderer FS_180,2.0.192)
+- 只在球面模式(VR180 / 魚眼 / 360):`renderer.enhance`(VR 設定「畫質加強」關 / 淡 0.09 / 中 0.16;pref `m{模式}_enh`;在 `sphereSettings`)
+- 著色器 `look()`:uEnh > 0 時用 `enhance()` = Catmull-Rom 五次取樣放大 + 依上下左右亮度梯度沿邊緣方向取兩點混 30%(抹鋸齒)+ CAS 式自適應銳利化(只算亮度,避免彩色鑲邊)。約 11 次取樣 / 像素;`tap()` 限制在這隻眼的來源範圍內;`uTexel` = 1/srcW、1/srcH
+- 在 Chromium WebGL1 驗證過著色器能編譯、1080p 等比例放大時文字邊緣變利、沒有彩色鑲邊;手機上的發熱 / 幀率要使用者實測
+
 **偽 3D(2D 轉立體)**(`PseudoDepth.kt` + VrRenderer,2.0.191)
 - 只用在平面 2D(影片全螢幕、不是網頁紅點)和電影院:`renderer.pseudoGate` 由 `autoAdjust` 設;強度 `renderer.pseudo3d`(VR 設定「偽3D」關 / 淡 0.004 / 中 0.008,佔影片寬度;pref `m{模式}_p3d`;只在 `flat2dSettings` 和 `curveSettings`)
 - 約 150ms 一次:影片縮成 128×72 讀回 → 每格(32×18)平均拉普拉斯清晰度 → 以 10% / 90% 分位數正規化 → 半徑 2 格模糊三次 → 加 25% 下面較近的坡度 → 平均移回 0.5 → 時間平滑(每次 35%)。黑邊 / 暗平格子不算

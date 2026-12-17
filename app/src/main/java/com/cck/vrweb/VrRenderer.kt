@@ -142,7 +142,62 @@ class VrRenderer(
             uniform float uLon;
             uniform float uYaw;
             uniform float uFish;   // > 0 = 魚眼(值 = 半個視角,弧度);0 = 攤平的經緯度格式
+            uniform float uEnh;    // 畫質加強:銳利化強度(0 = 關)
+            uniform vec2 uTexel;   // 來源一個像素的大小(材質座標)
             varying vec2 vUv;
+            // 取樣限制在這隻眼睛的範圍內(不會取到另一眼的畫面)
+            vec4 tap(vec2 p) {
+                vec2 a = uSrc.zw;
+                vec2 b = uSrc.zw + uSrc.xy;
+                return SAMPLE(clamp(p, min(a, b) + uTexel * 0.5, max(a, b) - uTexel * 0.5));
+            }
+            float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+            // 放大:Catmull-Rom 曲線內插(5 次取樣),比一般的線性混合銳利
+            vec4 catmull(vec2 uv) {
+                vec2 sp = uv / uTexel;
+                vec2 tc = floor(sp - 0.5) + 0.5;
+                vec2 f = sp - tc;
+                vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+                vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+                vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+                vec2 w3 = f * f * (-0.5 + 0.5 * f);
+                vec2 w12 = w1 + w2;
+                vec2 t0 = (tc - 1.0) * uTexel;
+                vec2 t3 = (tc + 2.0) * uTexel;
+                vec2 t12 = (tc + w2 / w12) * uTexel;
+                vec4 r = tap(vec2(t12.x, t0.y)) * (w12.x * w0.y)
+                       + tap(vec2(t0.x, t12.y)) * (w0.x * w12.y)
+                       + tap(t12) * (w12.x * w12.y)
+                       + tap(vec2(t3.x, t12.y)) * (w3.x * w12.y)
+                       + tap(vec2(t12.x, t3.y)) * (w12.x * w3.y);
+                float ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+                return clamp(r / ws, 0.0, 1.0);
+            }
+            // 畫質加強:邊緣感知放大(沿著邊緣方向抹平鋸齒)+ 自適應銳利化(只加強原本就有的邊緣)
+            vec4 enhance(vec2 uv) {
+                vec3 base = catmull(uv).rgb;
+                vec3 n = tap(uv + vec2(0.0, uTexel.y)).rgb;
+                vec3 s = tap(uv - vec2(0.0, uTexel.y)).rgb;
+                vec3 e = tap(uv + vec2(uTexel.x, 0.0)).rgb;
+                vec3 w = tap(uv - vec2(uTexel.x, 0.0)).rgb;
+                vec2 g = vec2(luma(e) - luma(w), luma(n) - luma(s));
+                float gl = length(g);
+                if (gl > 0.02) {
+                    vec2 t = vec2(-g.y, g.x) / gl * uTexel * 0.75;
+                    vec3 along = 0.5 * (tap(uv + t).rgb + tap(uv - t).rgb);
+                    base = mix(base, along, 0.3 * clamp(gl * 4.0, 0.0, 1.0));
+                }
+                // 只銳利亮度(各顏色分開銳利會在邊緣出現彩色的鑲邊)
+                float lb = luma(base);
+                float ln = luma(n); float ls = luma(s); float le = luma(e); float lw = luma(w);
+                float mn = min(min(min(ln, ls), min(le, lw)), lb);
+                float mx = max(max(max(ln, ls), max(le, lw)), lb);
+                float amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 0.0001), 0.0, 1.0));
+                float k = -amp * uEnh;
+                float sharp = (lb + k * (ln + ls + le + lw)) / (1.0 + 4.0 * k);
+                return vec4(clamp(base + (sharp - lb), 0.0, 1.0), 1.0);
+            }
+            vec4 look(vec2 p) { return uEnh > 0.0 ? enhance(p) : SAMPLE(p); }
             void main() {
                 vec2 c = vUv * 2.0 - 1.0;
                 c *= 1.0 + uK * dot(c, c) * 0.25;
@@ -159,7 +214,7 @@ class VrRenderer(
                     float l = length(n.xy);
                     vec2 dir = l > 0.00001 ? n.xy / l : vec2(0.0);
                     vec2 fuv = vec2(0.5 + uYaw, 0.5) + dir * r;
-                    gl_FragColor = SAMPLE(fuv * uSrc.xy + uSrc.zw);
+                    gl_FragColor = look(fuv * uSrc.xy + uSrc.zw);
                     return;
                 }
                 float lon = atan(d.x, d.z);
@@ -170,7 +225,7 @@ class VrRenderer(
                     return;
                 }
                 uv = uv * uSrc.xy + uSrc.zw;
-                gl_FragColor = SAMPLE(uv);
+                gl_FragColor = look(uv);
             }
         """
 
@@ -325,6 +380,8 @@ class VrRenderer(
      * pseudoGate = 現在適合用(MainActivity 設:正在看影片、不是網頁紅點)
      */
     @Volatile var pseudo3d = 0f
+    /** 畫質加強(VR180 / 魚眼 / 360):銳利化強度,0 = 關 */
+    @Volatile var enhance = 0f
     @Volatile var pseudoGate = false
     private val pseudo = PseudoDepth()
     private var p3Fbo = 0
@@ -416,6 +473,8 @@ class VrRenderer(
         val uCompShift = GLES20.glGetUniformLocation(id, "uCompShift")
         val uDepth = GLES20.glGetUniformLocation(id, "uDepth")
         val uShift = GLES20.glGetUniformLocation(id, "uShift")
+        val uEnh = GLES20.glGetUniformLocation(id, "uEnh")
+        val uTexel = GLES20.glGetUniformLocation(id, "uTexel")
     }
 
     // [0] = 直接用 OES 材質,[1] = 用 Mipmap 的 2D 材質
@@ -903,6 +962,8 @@ class VrRenderer(
         GLES20.glUniform1f(p.uLon, lonScale)
         GLES20.glUniform1f(p.uYaw, yaw)
         GLES20.glUniform1f(p.uFish, fish)
+        GLES20.glUniform1f(p.uEnh, enhance)
+        GLES20.glUniform2f(p.uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -1166,6 +1227,7 @@ class VrRenderer(
         GLES20.glUniform1f(p.uLon, (1.0 / Math.PI).toFloat())
         GLES20.glUniform1f(p.uYaw, 0f)
         GLES20.glUniform1f(p.uFish, 0f)
+        GLES20.glUniform1f(p.uEnh, 0f)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

@@ -963,9 +963,11 @@ class MainActivity : Activity(), SensorEventListener {
         fun show(v: Float) = label?.invoke(v) ?: format.format(v)
     }
 
+    private fun offLightMid(v: Float) = when (v.roundToInt()) { 1 -> "淡"; 2 -> "中"; else -> "關" }
+
     // 偽 3D(2D 轉立體):關 / 淡 / 中,平面 2D 和電影院各自存,預設關
     private val pseudoSetting by lazy {
-        Setting("p3d", "偽3D", 1f, 0f, 2f, "%.0f", { 0f }, { v -> when (v.roundToInt()) { 1 -> "淡"; 2 -> "中"; else -> "關" } }) {
+        Setting("p3d", "偽3D", 1f, 0f, 2f, "%.0f", { 0f }, ::offLightMid) {
             renderer.pseudo3d = when (it.roundToInt()) { 1 -> 0.004f; 2 -> 0.008f; else -> 0f }
         }
     }
@@ -1007,6 +1009,10 @@ class MainActivity : Activity(), SensorEventListener {
         Setting("gap", "中間空隙", 0.005f, 0f, 0.2f, "%.3f", { prefs.getFloat("gapSphere", 0.03f) }) { renderer.gap = it },
         Setting("depth", "面板距離", 0.005f, -0.1f, 0.1f, "%+.3f", { prefs.getFloat("panelDepth", 0f) }) { renderer.panelDepth = it },
         lensSetting,
+        // 畫質加強:1080p 等低畫質 VR180 放大時邊緣比較銳利(關 / 淡 / 中,預設關)
+        Setting("enh", "畫質加強", 1f, 0f, 2f, "%.0f", { 0f }, ::offLightMid) {
+            renderer.enhance = when (it.roundToInt()) { 1 -> 0.09f; 2 -> 0.16f; else -> 0f }
+        },
     ) }
 
     // 播放速度(所有模式共用,不存)
@@ -1066,6 +1072,7 @@ class MainActivity : Activity(), SensorEventListener {
         // 電影院等非球面模式也用檢測量到的 VR視野(球面模式由自己的設定覆蓋)
         renderer.fovDeg = prefs.getFloat("fov", 90f)
         renderer.pseudo3d = 0f   // 只有平面 2D / 電影院的設定裡有偽 3D
+        renderer.enhance = 0f    // 只有球面模式(VR180 / 魚眼 / 360)有畫質加強
         for (st in currentSettings()) st.apply(settingValue(st))
         redraw()
     }
