@@ -54,11 +54,19 @@
 - 飛低下限 `MIN_ABOVE = 40` 公尺(地標頂端上方);面板飛高 / 飛低每次 1.3 倍(MainActivity `bumpFlight`)
 - 到新位置先等 3D 地圖成形(`gmp-steadychange`,最多 10 秒)
 
+**偽 3D(2D 轉立體)**(`PseudoDepth.kt` + VrRenderer,2.0.191)
+- 只用在平面 2D(影片全螢幕、不是網頁紅點)和電影院:`renderer.pseudoGate` 由 `autoAdjust` 設;強度 `renderer.pseudo3d`(VR 設定「偽3D」關 / 淡 0.004 / 中 0.008,佔影片寬度;pref `m{模式}_p3d`;只在 `flat2dSettings` 和 `curveSettings`)
+- 約 150ms 一次:影片縮成 128×72 讀回 → 每格(32×18)平均拉普拉斯清晰度 → 以 10% / 90% 分位數正規化 → 半徑 2 格模糊三次 → 加 25% 下面較近的坡度 → 平均移回 0.5 → 時間平滑(每次 35%)。黑邊 / 暗平格子不算
+- Smart bypass:`strength` = (p90−p10)/(p90+2) 在 0.6~0.9 之間對應 0~1,p90 < 3(全黑)為 0;著色器 shift = 強度 × strength
+- 著色器 FS / FS_CURVE:`uv.x += uShift * (depth(uv) − 0.5)`,左眼 uShift 負(近的東西在左眼往右 = 浮出螢幕);景深圖是 32×18 灰階材質,固定在材質位置 7
+- 測試 `PseudoDepthTest`(特寫散景會開、中間比較近;全清楚 / 全黑不開;平均 0.5)
+
 **藍牙拍照遙控器**(MainActivity「藍牙拍照遙控器」區塊,2.0.181;使用者有 AB Shutter 類兩顆按鈕的,大顆 iOS、小顆 Android)
 - 使用者的遙控器:大顆 = 音量+、小顆 = Enter;一按就送出按下 + 放開(分不出按住);小米 9 上 `InputDevice.isExternal` 是 false(2.0.181 因此完全沒反應、還會調音量)→ 2.0.186 `isRemoteDevice` 改看裝置名稱:不是 `builtInKeys`(gpio / pon / qpnp / touch / fingerprint…)就算遙控器,設定時記下名稱 prefs `remoteName`
 - `dispatchKeyEvent`:VR 中、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔。2.0.186 還要 `isRemoteDevice`,使用者回報 VR 中小顆連按兩下 = 暫停又播放(沒攔到,Enter 跑到 onKeyDown 的 onSelect)→ 2.0.188 `isRemoteKey`:Enter / 非音量的小顆鍵一律攔;音量+ 除非裝置名稱是 `builtInKeys`(手機本身)也攔(VR 中手機在盒子裡,按不到自己的音量鍵)。不在 VR 不攔(Enter 可能讓系統叫出螢幕鍵盤)
 - `keyLog`:最近 10 次按鍵(鍵、裝置名稱、虛擬、外接、有沒有攔),設定頁遙控器測試最下面顯示,認不出時請使用者截圖
 - 大顆一下 = `remoteClick`(= 拍盒子兩下 `onBoxDoubleTap`,用按下那一刻的紅點,立即);小顆一下 = `remotePanel`(叫出 / 收起面板;網頁紅點模式叫出網頁工具列,等 0.4 秒看有沒有第二下);**小顆連按兩下 = 置中**。兩顆送同一種:一下點選、兩下面板、三下置中(`REMOTE_TAP_MS` 400)。能真的按住的遙控器:按住 1 秒也置中
+- **2.0.191 新按法**(`onRemotePress` / `flushRemote`):按鍵先放進 `remoteSeq`,停下來才判斷(大顆等 `REMOTE_BIG_WAIT_MS` 0.3 秒、小顆 0.4 秒)。同一顆很快連三下以上 = 按住(`remoteHoldKey`,隔 0.6 秒沒新的一下算放開):大顆按住 = 每 0.5 秒快轉 10 秒,小顆按住 = `companion.talk()`(沒開小慧時提示);`remoteSeq` 只有一個大顆時按小顆 = 回到網頁(`activate(BTN_WEB)`)。一般鍵盤按住送的重複「按下」也算一下一下。按住 1 秒置中(`remoteLong`)拿掉了
 - 遙控器叫出的面板 `menuByButton`:頭抬回來不關,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心
 - 設定頁的「藍牙拍照遙控器」設定 / 測試頁(`showRemoteSetup`、`keyLog`)2.0.190 拿掉(使用者:設定裡沒作用;用預設對應就正確)。程式在 commit 3c98891
 - 遙控器沒有感應器,不能追蹤位置 / 方向;用頭指、按鈕點(和 Cardboard 第二代一樣)

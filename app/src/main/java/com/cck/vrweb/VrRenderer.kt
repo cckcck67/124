@@ -7,6 +7,7 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
+import android.os.SystemClock
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -47,6 +48,9 @@ class VrRenderer(
         const val HUD = 256          // 倒數數字點陣圖大小
         const val COMP_W = 600            // 陪看圖片(上面 800 是人物,下面 200 是字幕)
         const val COMP_H = 1000
+        private const val P3_W = 128      // 偽 3D:影片縮成 128×72 算清晰度
+        private const val P3_H = 72
+        private const val P3_UNIT = 7     // 偽 3D 景深圖的材質位置
         private const val DEPTH_W = 320   // 深度分析:整個左右3D 畫面縮成 320×90(單眼 160×90)
         private const val DEPTH_H = 90
         const val CAP_W = 448             // 小慧看畫面的截圖寬度(Gemini 只需要小圖)
@@ -93,6 +97,8 @@ class VrRenderer(
             uniform mat4 uSt;
             uniform float uK;
             uniform vec4 uSrc;
+            uniform sampler2D uDepth;
+            uniform float uShift;
             varying vec2 vUv;
             void main() {
                 vec2 c = vUv - 0.5;
@@ -101,6 +107,8 @@ class VrRenderer(
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
+                // 偽 3D:依景深圖左右錯開一點(近的東西兩眼往相反方向移)
+                if (uShift != 0.0) uv.x = clamp(uv.x + uShift * (texture2D(uDepth, uv).r - 0.5), 0.0, 1.0);
                 uv = uv * uSrc.xy + uSrc.zw;
                 gl_FragColor = SAMPLE(uv);
             }
@@ -191,6 +199,8 @@ class VrRenderer(
             uniform vec4 uCompRect;
             uniform float uShowComp;
             uniform float uCompShift;
+            uniform sampler2D uDepth;
+            uniform float uShift;
             varying vec2 vUv;
             // 電影院陪看:旁邊座位的小慧(圖片,依經緯度貼在空間中;預乘 alpha)
             vec4 companion(vec3 d) {
@@ -231,7 +241,10 @@ class VrRenderer(
                 float fx = (1.0 + uEdge) * sx - uEdge * sx * sx * sx;
                 vec2 uv = vec2(abs(sx) > 1.0 ? -1.0 : fx * 0.5 + 0.5, (pc.y - uLift) / uH + 0.5);
                 vec4 col = vec4(0.0, 0.0, 0.0, 1.0);
-                if (!(uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) col = SAMPLE(uv * uSrc.xy + uSrc.zw);
+                if (!(uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) {
+                    if (uShift != 0.0) uv.x = clamp(uv.x + uShift * (texture2D(uDepth, uv).r - 0.5), 0.0, 1.0);
+                    col = SAMPLE(uv * uSrc.xy + uSrc.zw);
+                }
                 gl_FragColor = vec4(comp.rgb + col.rgb * (1.0 - comp.a), 1.0);
             }
         """
@@ -307,6 +320,20 @@ class VrRenderer(
     @Volatile var autoZoom = 1f
     @Volatile var autoIpd = 0f
     @Volatile var depthRequest = false
+    /**
+     * 偽 3D(2D 轉立體,只用在平面 2D 和電影院):強度(佔影片寬度,0 = 關);
+     * pseudoGate = 現在適合用(MainActivity 設:正在看影片、不是網頁紅點)
+     */
+    @Volatile var pseudo3d = 0f
+    @Volatile var pseudoGate = false
+    private val pseudo = PseudoDepth()
+    private var p3Fbo = 0
+    private var p3Tex = 0
+    private var p3DepthTex = 0
+    private var p3Live = false
+    private var p3At = 0L
+    private val p3Buf: ByteBuffer = ByteBuffer.allocateDirect(P3_W * P3_H * 4).order(ByteOrder.nativeOrder())
+    private val p3Bytes: ByteBuffer = ByteBuffer.allocateDirect(PseudoDepth.GW * PseudoDepth.GH).order(ByteOrder.nativeOrder())
     /**
      * 小慧看畫面:設了之後下一格把目前的影片畫面縮成小圖(寬 CAP_W)交給這個函式(繪圖執行緒呼叫,失敗給 null),
      * 左右3D 只取左眼、上下只取上半
@@ -387,6 +414,8 @@ class VrRenderer(
         val uCompRect = GLES20.glGetUniformLocation(id, "uCompRect")
         val uShowComp = GLES20.glGetUniformLocation(id, "uShowComp")
         val uCompShift = GLES20.glGetUniformLocation(id, "uCompShift")
+        val uDepth = GLES20.glGetUniformLocation(id, "uDepth")
+        val uShift = GLES20.glGetUniformLocation(id, "uShift")
     }
 
     // [0] = 直接用 OES 材質,[1] = 用 Mipmap 的 2D 材質
@@ -534,6 +563,11 @@ class VrRenderer(
         mipFresh = false
         depthFbo = 0
         capFbo = 0
+        p3Fbo = 0
+        p3Live = false
+        pseudo.reset()
+        p3DepthTex = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
+        uploadPseudo()
 
         overlay = buildProgram(VS, OVERLAY_FS)
         oPos = GLES20.glGetAttribLocation(overlay, "aPos")
@@ -740,6 +774,19 @@ class VrRenderer(
             frameRequest = null
             cb(try { captureFrame(c, m) } catch (e: Throwable) { null })
         }
+        val p3 = pseudo3d > 0f && pseudoGate && !calib && (m == MODE_2D || m == MODE_CURVE)
+        if (p3) {
+            val now = SystemClock.uptimeMillis()
+            if (!p3Live || now - p3At > 150) {
+                p3At = now
+                updatePseudo(c)
+            }
+            p3Live = true
+        } else if (p3Live) {
+            p3Live = false
+            pseudo.reset()
+        }
+        val p3Shift = if (p3) pseudo3d * pseudo.strength else 0f
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         for (eye in 0..1) {
             val r = fitRect(eyeW.toFloat(), viewH.toFloat())
@@ -800,7 +847,7 @@ class VrRenderer(
                 drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat(), yaw, fish)
             } else if (isCurved()) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
-                drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH, side)
+                drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH, side, side * p3Shift)
             } else {
                 val z = zoom * (if (m == MODE_2D) autoZoom else 1f)
                 val vy = cy + lift * viewH
@@ -809,7 +856,7 @@ class VrRenderer(
                     (cx - r[2] * z / 2f - px).toInt(), (vy - r[3] * z / 2f).toInt(),
                     (r[2] * z).toInt(), (r[3] * z).toInt()
                 )
-                drawVideo(distortion, 0f, sx, sy, ox, oy)
+                drawVideo(distortion, 0f, sx, sy, ox, oy, side * p3Shift)
             }
             // 控制面板與游標不放大、不移動,確保完整看得到;
             // 面板距離:左眼往右、右眼往左移 = 面板看起來較近
@@ -830,11 +877,12 @@ class VrRenderer(
         GLES20.glEnableVertexAttribArray(uv)
     }
 
-    private fun drawVideo(k: Float, tiltRad: Float, sx: Float, sy: Float, ox: Float, oy: Float) {
+    private fun drawVideo(k: Float, tiltRad: Float, sx: Float, sy: Float, ox: Float, oy: Float, shift: Float = 0f) {
         val p = flatProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
         bindVideoTexture(p)
+        bindPseudo(p, shift)
         GLES20.glUniform1f(p.uK, k)
         GLES20.glUniform1f(p.uTilt, tiltRad)
         GLES20.glUniform4f(p.uSrc, sx, sy, ox, oy)
@@ -877,11 +925,12 @@ class VrRenderer(
     @Volatile var panX = 0f
 
     /** 曲面巨幕:螢幕寬度 = 張開的角度,高度依影片比例 */
-    private fun drawCurve(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, side: Float = 0f) {
+    private fun drawCurve(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, side: Float = 0f, shift: Float = 0f) {
         val p = curveProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
         bindVideoTexture(p)
+        bindPseudo(p, shift)
         GLES20.glUniform1f(p.uK, distortion)
         GLES20.glUniformMatrix3fv(p.uHead, 1, false, head, 0)
         val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
@@ -993,6 +1042,65 @@ class VrRenderer(
         val out = Bitmap.createBitmap(raw, 0, 0, w, h, android.graphics.Matrix().apply { preScale(1f, -1f) }, false)
         raw.recycle()
         return out
+    }
+
+    /** 偽 3D:景深圖材質固定在 P3_UNIT(沒開時 shift = 0,著色器不讀) */
+    private fun bindPseudo(p: Prog, shift: Float) {
+        if (p.uDepth < 0) return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + P3_UNIT)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p3DepthTex)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(p.uDepth, P3_UNIT)
+        GLES20.glUniform1f(p.uShift, shift)
+    }
+
+    /** 把 PseudoDepth 的景深圖上傳成小材質(32×18 灰階) */
+    private fun uploadPseudo() {
+        p3Bytes.position(0)
+        for (v in pseudo.grid) p3Bytes.put((v * 255f + 0.5f).toInt().coerceIn(0, 255).toByte())
+        p3Bytes.position(0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + P3_UNIT)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p3DepthTex)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, PseudoDepth.GW, PseudoDepth.GH, 0,
+            GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, p3Bytes)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** 偽 3D:影片縮小讀回 → 算景深圖(約 150ms 一次) */
+    private fun updatePseudo(c: FloatArray) {
+        if (p3Fbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0); p3Tex = ids[0]
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p3Tex)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, P3_W, P3_H, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glGenFramebuffers(1, ids, 0); p3Fbo = ids[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, p3Fbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, p3Tex, 0)
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            if (!ok) { pseudo3d = 0f; return }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, p3Fbo)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        GLES20.glViewport(0, 0, P3_W, P3_H)
+        drawVideo(0f, 0f, c[2], c[3], c[0], c[1])
+        p3Buf.position(0)
+        GLES20.glReadPixels(0, 0, P3_W, P3_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, p3Buf)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        pseudo.update(p3Buf, P3_W, P3_H)
+        uploadPseudo()
     }
 
     private fun analyzeDepth(c: FloatArray, m: Int) {

@@ -51,6 +51,7 @@ import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class MainActivity : Activity(), SensorEventListener {
@@ -85,8 +86,10 @@ class MainActivity : Activity(), SensorEventListener {
         val KNOCK_NAMES = arrayOf("高(輕拍就有反應)", "中", "低(要拍用力一點)")
 
         const val SENSOR_PERIOD_US = 10_000   // 頭部感應器約每秒 100 次,在背景執行緒處理
-        const val REMOTE_LONG_MS = 1000L      // 藍牙遙控器:按住多久算「按住」(置中)
-        const val REMOTE_TAP_MS = 400L        //           只有一種訊號時,連按兩下的間隔
+        const val REMOTE_TAP_MS = 400L        // 藍牙遙控器:小顆連按兩下的間隔
+        const val REMOTE_BIG_WAIT_MS = 300L   //           大顆按一下後等多久(看是不是連點 / 先大後小)
+        const val REMOTE_HOLD_GAP_MS = 600L   //           按住連點時,隔多久沒新的一下算放開
+        const val REMOTE_FF_MS = 500L         //           大顆按住:每 0.5 秒快轉 10 秒
 
         // 低頭控制面板(單位:弧度,以水平線為準)
         // 叫出面板的角度(弧度,相對於正前方)
@@ -955,8 +958,17 @@ class MainActivity : Activity(), SensorEventListener {
     /** 一個設定項目;數值依模式分開存(key 前面加 "m模式_"),def 是沒存過時的預設值 */
     private class Setting(
         val key: String, val name: String, val step: Float, val min: Float, val max: Float,
-        val format: String, val def: (Int) -> Float, val apply: (Float) -> Unit
-    )
+        val format: String, val def: (Int) -> Float, val label: ((Float) -> String)? = null, val apply: (Float) -> Unit
+    ) {
+        fun show(v: Float) = label?.invoke(v) ?: format.format(v)
+    }
+
+    // 偽 3D(2D 轉立體):關 / 淡 / 中,平面 2D 和電影院各自存,預設關
+    private val pseudoSetting by lazy {
+        Setting("p3d", "偽3D", 1f, 0f, 2f, "%.0f", { 0f }, { v -> when (v.roundToInt()) { 1 -> "淡"; 2 -> "中"; else -> "關" } }) {
+            renderer.pseudo3d = when (it.roundToInt()) { 1 -> 0.004f; 2 -> 0.008f; else -> 0f }
+        }
+    }
 
     // 鏡片校正(桶形):依 VR 盒子的鏡片調整,所有模式共用一個值(存在 "k")
     private val lensSetting by lazy {
@@ -981,8 +993,10 @@ class MainActivity : Activity(), SensorEventListener {
     )
 
     private val curveSettings by lazy {
-        curveExtra(30f, 120f) + flatSettings.filter { it.key != "zoom" }
+        curveExtra(30f, 120f) + flatSettings.filter { it.key != "zoom" } + pseudoSetting
     }
+
+    private val flat2dSettings by lazy { flatSettings + pseudoSetting }
 
     // 左右3D:一般平面設定 + 曲面設定(曲面弧度 0 = 平面)
     private val sbsSettings by lazy { flatSettings + curveExtra(0f, 0f) }
@@ -1034,6 +1048,7 @@ class MainActivity : Activity(), SensorEventListener {
         VrRenderer.isSphere(m) -> sphereSettings
         m == VrRenderer.MODE_CURVE -> curveSettings
         m == VrRenderer.MODE_SBS -> sbsSettings
+        m == VrRenderer.MODE_2D -> flat2dSettings
         else -> flatSettings
     }
 
@@ -1050,6 +1065,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun applySettings() {
         // 電影院等非球面模式也用檢測量到的 VR視野(球面模式由自己的設定覆蓋)
         renderer.fovDeg = prefs.getFloat("fov", 90f)
+        renderer.pseudo3d = 0f   // 只有平面 2D / 電影院的設定裡有偽 3D
         for (st in currentSettings()) st.apply(settingValue(st))
         redraw()
     }
@@ -1081,7 +1097,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun refreshSettingRows() {
-        val rows = currentSettings().map { it.name to it.format.format(settingValue(it)) }
+        val rows = currentSettings().map { it.name to it.show(settingValue(it)) }
         menu.settingRows = if (screen == SCREEN_FLIGHT) rows else rows + ("速度" to "${speeds[speedIndex]}x")
     }
 
@@ -2155,26 +2171,111 @@ class MainActivity : Activity(), SensorEventListener {
 
     // ---------------- 藍牙拍照遙控器(AB Shutter 這類,兩顆按鈕)----------------
     // 對手機來說是藍牙鍵盤:大顆(iOS)多半送「音量+」,小顆(Android)多半送 Enter(也有送音量+的)。
-    // VR 中:大顆按一下 = 拍盒子兩下(點選 / 播放暫停),小顆按一下 = 叫出 / 收起面板,小顆連按兩下 = 置中
-    // (這種遙控器一按就送出按下 + 放開,分不出按住)。兩顆送的一樣:按一下點選、兩下面板、三下置中。
+    // VR 中:大顆按一下 = 拍盒子兩下(點選 / 播放暫停),小顆按一下 = 叫出 / 收起面板,小顆連按兩下 = 置中;
+    // 大顆按住(遙控器會一直連點)= 一直快轉,小顆按住 = 跟小慧說話,先按大顆再按小顆 = 回到影片的網頁
+    // (大顆按一下要等 0.3 秒看是不是連點 / 先大後小)。兩顆送的一樣:按一下點選、兩下面板、三下置中。
     // 只攔遙控器;手機自己的音量鍵照常。小米 9 上這種遙控器 InputDevice.isExternal 是 false(使用者回報),
     // 所以看裝置名稱:手機本身的按鍵叫 gpio-keys / qpnp_pon 這類,設定時記下遙控器的名稱(prefs remoteName)
     // 用預設對應(大顆 = 音量+、小顆 = Enter;使用者的 i Shutter 就是這樣)。設定頁的設定 / 測試頁 2.0.190 拿掉了
     // (使用者說沒作用);prefs remoteBig / remoteSmall 以前設過的照樣有效
     private var menuByButton = false     // 面板是遙控器叫出的(頭抬回來不關)
     private var menuTiltRef = 0f          // 叫出時的低頭角度(紅點上下以此為中心)
-    private var remoteLongFired = false
-    private var remoteTaps = 0
-    private val remoteLong = Runnable { remoteLongFired = true; buzz(); startRecenterCountdown() }
-    private val remoteTapDone = Runnable {
-        val n = remoteTaps
-        remoteTaps = 0
-        if (remoteBig() == remoteSmall()) {
-            when { n >= 3 -> remoteRecenter(); n == 2 -> remotePanel(); else -> remoteClick() }
-        } else if (n >= 2) remoteRecenter() else remotePanel()   // 小顆:一下面板、兩下置中
-    }
+    // 按鍵順序:一連串很接近的按鍵(大 / 小),停下來後一起判斷
+    private val remoteSeq = ArrayList<Int>()
+    private var remoteHoldKey = 0         // 按住連點中的鍵(0 = 沒有)
+    private var remoteHoldLast = 0L
+    private var remoteFfAt = 0L
+    private var remoteSawRepeat = false   // 這次按住有送重複的「按下」(一般鍵盤按住);放開那一下就不算
+    private val remoteFlush = Runnable { flushRemote() }
+    private val remoteHoldEnd = Runnable { remoteHoldKey = 0 }
 
     private fun remoteRecenter() { buzz(); startRecenterCountdown() }
+
+    /**
+     * 按鍵停下來後:大顆按一下 = 點選、小顆一下 = 面板、小顆兩下 = 置中;
+     * 只有一種訊號的遙控器:一下點選、兩下面板、三下置中
+     */
+    private fun flushRemote() {
+        val seq = ArrayList(remoteSeq)
+        remoteSeq.clear()
+        if (seq.isEmpty()) return
+        val big = remoteBig(); val small = remoteSmall()
+        if (big == small) {
+            val n = seq.size
+            when { n >= 3 -> remoteRecenter(); n == 2 -> remotePanel(); else -> remoteClick() }
+            return
+        }
+        // 依連續的同一顆分段處理
+        var i = 0
+        while (i < seq.size) {
+            var j = i
+            while (j < seq.size && seq[j] == seq[i]) j++
+            val n = j - i
+            if (seq[i] == big) repeat(n) { remoteClick() }
+            else if (n >= 2) remoteRecenter() else remotePanel()
+            i = j
+        }
+    }
+
+    /** 按住連點的每一下:大顆 = 一直快轉(每 0.5 秒 10 秒);小顆 = 跟小慧說話(按住一次只叫一次) */
+    private fun remoteHoldStep(key: Int, first: Boolean) {
+        if (key == remoteBig()) {
+            val now = SystemClock.uptimeMillis()
+            if (first || now - remoteFfAt >= REMOTE_FF_MS) {
+                remoteFfAt = now
+                if (screen == SCREEN_FLIGHT || webCursor) return
+                presentation?.seekBy(10)
+                showMessage("快轉 ▶▶", "", 900)
+            }
+        } else if (first) {
+            buzz()
+            if (renderer.showCompanion) companion.talk()
+            else compNotice("小慧在電影院模式,打開小慧才會在旁邊")
+        }
+    }
+
+    /** 先大後小 = 回到影片的網頁(和面板的「網頁」鈕一樣) */
+    private fun remoteBackToWeb() {
+        if (webCursor || screen == SCREEN_FLIGHT || presentation == null) return
+        buzz()
+        activate(VrMenu.BTN_WEB)
+    }
+
+    /** 遙控器送來「一下」(放開,或一般鍵盤按住時重複的按下) */
+    private fun onRemotePress(key: Int) {
+        val now = SystemClock.uptimeMillis()
+        val big = remoteBig(); val small = remoteSmall()
+        // 按住連點中:繼續
+        if (remoteHoldKey == key && now - remoteHoldLast < REMOTE_HOLD_GAP_MS) {
+            remoteHoldLast = now
+            handler.removeCallbacks(remoteHoldEnd)
+            handler.postDelayed(remoteHoldEnd, REMOTE_HOLD_GAP_MS)
+            remoteHoldStep(key, false)
+            return
+        }
+        remoteHoldKey = 0
+        handler.removeCallbacks(remoteFlush)
+        if (big != small) {
+            // 先大後小
+            if (key == small && remoteSeq.size == 1 && remoteSeq[0] == big) {
+                remoteSeq.clear()
+                remoteBackToWeb()
+                return
+            }
+            remoteSeq.add(key)
+            // 同一顆很快連續三下以上 = 按住
+            if (remoteSeq.size >= 3 && remoteSeq.takeLast(3).all { it == key }) {
+                repeat(3) { remoteSeq.removeAt(remoteSeq.size - 1) }
+                if (remoteSeq.isNotEmpty()) flushRemote()
+                remoteHoldKey = key
+                remoteHoldLast = now
+                handler.postDelayed(remoteHoldEnd, REMOTE_HOLD_GAP_MS)
+                remoteHoldStep(key, true)
+                return
+            }
+        } else remoteSeq.add(key)
+        handler.postDelayed(remoteFlush, if (key == big && big != small) REMOTE_BIG_WAIT_MS else REMOTE_TAP_MS)
+    }
 
     private fun remoteBig() = prefs.getInt("remoteBig", KeyEvent.KEYCODE_VOLUME_UP)
     private fun remoteSmall() = prefs.getInt("remoteSmall", KeyEvent.KEYCODE_ENTER)
@@ -2212,25 +2313,19 @@ class MainActivity : Activity(), SensorEventListener {
         return super.dispatchKeyEvent(event)
     }
 
+    /**
+     * 拍照遙控器一按就送出按下 + 放開,按住時是一直連點(一連串按下 + 放開);
+     * 一般鍵盤按住則是重複的「按下」。兩種都當成一下一下處理
+     */
     private fun onRemoteKey(e: KeyEvent) {
         if (e.action == KeyEvent.ACTION_DOWN) {
-            if (e.repeatCount == 0) {
-                remoteLongFired = false
-                handler.removeCallbacks(remoteLong)
-                handler.postDelayed(remoteLong, REMOTE_LONG_MS)   // 真的能按住的遙控器:按住 1 秒 = 置中
-            }
+            if (e.repeatCount == 0) remoteSawRepeat = false
+            else { remoteSawRepeat = true; onRemotePress(e.keyCode) }
             return
         }
         if (e.action != KeyEvent.ACTION_UP) return
-        handler.removeCallbacks(remoteLong)
-        if (remoteLongFired) { remoteLongFired = false; return }
-        val big = remoteBig(); val small = remoteSmall()
-        // 大顆(兩顆不一樣時):馬上點選,不用等第二下
-        if (big != small && e.keyCode == big) { remoteClick(); return }
-        // 小顆 / 只有一種訊號:數連按幾下(0.4 秒內)
-        remoteTaps++
-        handler.removeCallbacks(remoteTapDone)
-        handler.postDelayed(remoteTapDone, REMOTE_TAP_MS)
+        if (remoteSawRepeat) { remoteSawRepeat = false; return }
+        onRemotePress(e.keyCode)
     }
 
     /** 等於拍盒子兩下(用按下那一刻的紅點位置) */
@@ -3125,6 +3220,9 @@ class MainActivity : Activity(), SensorEventListener {
     private fun autoAdjust(p: WebPresentation) {
         val on = prefs.getBoolean("autoAdjust", true)
         val m = renderer.mode
+        // 偽 3D 只在看影片時:平面 2D 要影片全螢幕(網頁文字不要立體),電影院本來就只有影片
+        renderer.pseudoGate = !webCursor && screen != SCREEN_FLIGHT &&
+            ((m == VrRenderer.MODE_2D && p.isFullscreen) || m == VrRenderer.MODE_CURVE)
         if (on && m == VrRenderer.MODE_2D && !webCursor && p.isFullscreen) {
             p.videoRect(false) { r ->
                 autoZoomTarget = if (r == null || (r[2] > 0.97f && r[3] > 0.97f)) 1f else renderer.fitZoomFactor(r[2], r[3])
