@@ -193,7 +193,9 @@ class VrRenderer(
                 float mn = min(min(min(ln, ls), min(le, lw)), lb);
                 float mx = max(max(max(ln, ls), max(le, lw)), lb);
                 float amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 0.0001), 0.0, 1.0));
-                float k = -amp * uEnh;
+                // 平坦的地方(天空、暗部的壓縮雜訊 / 色塊)差異很小:不銳化,避免把雜訊放大
+                float detail = smoothstep(0.02, 0.06, mx - mn);
+                float k = -amp * uEnh * detail;
                 float sharp = (lb + k * (ln + ls + le + lw)) / (1.0 + 4.0 * k);
                 return vec4(clamp(base + (sharp - lb), 0.0, 1.0), 1.0);
             }

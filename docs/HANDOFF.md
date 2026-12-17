@@ -57,6 +57,7 @@
 **畫質加強**(VrRenderer FS_180,2.0.192)
 - 只在球面模式(VR180 / 魚眼 / 360):`renderer.enhance`(VR 設定「畫質加強」關 / 淡 0.09 / 中 0.16;pref `m{模式}_enh`;在 `sphereSettings`)
 - 著色器 `look()`:uEnh > 0 時用 `enhance()` = Catmull-Rom 五次取樣放大 + 依上下左右亮度梯度沿邊緣方向取兩點混 30%(抹鋸齒)+ CAS 式自適應銳利化(只算亮度,避免彩色鑲邊)。約 11 次取樣 / 像素;`tap()` 限制在這隻眼的來源範圍內;`uTexel` = 1/srcW、1/srcH
+- 亮度差 mx−mn 在 0.02~0.06 以下逐漸不銳化(`smoothstep`),平坦暗部的壓縮雜訊不放大
 - 在 Chromium WebGL1 驗證過著色器能編譯、1080p 等比例放大時文字邊緣變利、沒有彩色鑲邊;手機上的發熱 / 幀率要使用者實測
 
 **偽 3D(2D 轉立體)**(`PseudoDepth.kt` + VrRenderer,2.0.191)
