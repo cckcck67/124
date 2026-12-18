@@ -86,8 +86,8 @@ class MainActivity : Activity(), SensorEventListener {
         val KNOCK_NAMES = arrayOf("高(輕拍就有反應)", "中", "低(要拍用力一點)")
 
         const val SENSOR_PERIOD_US = 10_000   // 頭部感應器約每秒 100 次,在背景執行緒處理
-        const val REMOTE_TAP_MS = 400L        // 藍牙遙控器:小顆連按兩下的間隔
-        const val REMOTE_BIG_WAIT_MS = 300L   //           大顆按一下後等多久(看是不是連點 / 先大後小)
+        const val REMOTE_TAP_MS = 400L        // 藍牙遙控器:只有一種訊號時,連按兩下的間隔
+        const val REMOTE_WAIT_MS = 300L       //           按一下後等多久(看是不是按住連點)
         const val REMOTE_HOLD_GAP_MS = 600L   //           按住連點時,隔多久沒新的一下算放開
         const val REMOTE_FF_MS = 500L         //           大顆按住:每 0.5 秒快轉 10 秒
 
@@ -487,12 +487,17 @@ class MainActivity : Activity(), SensorEventListener {
 
     /** 設定頁目前展開的分類(一次只開一類;-1 = 全部收起) */
     private var settingsOpen = -1
+    private var settingsScroll: ScrollView? = null
+    private var settingsFocus = false     // 剛點開一個分類:捲到那個分類
 
     /**
      * 設定頁:分類,點一下展開 / 收起(使用者說欄位太多,要把相關的放在一起)。
      * 子項目縮排在分類下面;改了設定後重畫,同一類保持展開
      */
     private fun showSettings() {
+        // 重畫時保持原本捲到的位置(使用者:點開分類後跳回最上面)
+        val keepY = settingsScroll?.takeIf { it.isAttachedToWindow }?.scrollY ?: 0
+        var openHeader: View? = null
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(16), dp(16))
@@ -506,10 +511,13 @@ class MainActivity : Activity(), SensorEventListener {
         fun section(title: String, summary: String, rows: () -> Unit) {
             val i = idx++
             val open = settingsOpen == i
-            list.addRow(settingRow((if (open) "▾ " else "▸ ") + title + "\n" + summary) {
+            val head = settingRow((if (open) "▾ " else "▸ ") + title + "\n" + summary) {
                 settingsOpen = if (open) -1 else i
+                settingsFocus = !open
                 showSettings()
-            }.apply { setTextColor(Hud.BRIGHT) })
+            }.apply { setTextColor(Hud.BRIGHT) }
+            list.addRow(head)
+            if (open) openHeader = head
             if (open) rows()
         }
 
@@ -586,8 +594,14 @@ class MainActivity : Activity(), SensorEventListener {
         }
         showOverlay(hudPage().apply {
             addView(header("設定", true, null))
-            addView(ScrollView(context).apply { addView(list) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            val sv = ScrollView(context).apply { addView(list) }
+            settingsScroll = sv
+            addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            sv.post {
+                val h = openHeader
+                if (settingsFocus && h != null) sv.scrollTo(0, h.top) else sv.scrollTo(0, keepY)
+                settingsFocus = false
+            }
         })
         subScreen = true
     }
@@ -2178,14 +2192,16 @@ class MainActivity : Activity(), SensorEventListener {
 
     // ---------------- 藍牙拍照遙控器(AB Shutter 這類,兩顆按鈕)----------------
     // 對手機來說是藍牙鍵盤:大顆(iOS)多半送「音量+」,小顆(Android)多半送 Enter(也有送音量+的)。
-    // VR 中:大顆按一下 = 拍盒子兩下(點選 / 播放暫停),小顆按一下 = 叫出 / 收起面板,小顆連按兩下 = 置中;
-    // 大顆按住(遙控器會一直連點)= 一直快轉,小顆按住 = 跟小慧說話,先按大顆再按小顆 = 回到影片的網頁
-    // (大顆按一下要等 0.3 秒看是不是連點 / 先大後小)。兩顆送的一樣:按一下點選、兩下面板、三下置中。
+    // VR 中(2.0.194 使用者重新指定):大顆按一下 = 拍盒子兩下(點選 / 播放暫停),大顆按住(遙控器會一直連點)= 一直快轉;
+    // 小顆按一下 = 置中,小顆按住 = 叫出 / 收起面板(頭轉離面板就自動收起)。
+    // 按一下要等 0.3 秒看是不是按住。先大後小、小顆按住跟小慧說話 2.0.194 拿掉(不好辨別)。
+    // 兩顆送的一樣:按一下點選、兩下面板、三下置中。
     // 只攔遙控器;手機自己的音量鍵照常。小米 9 上這種遙控器 InputDevice.isExternal 是 false(使用者回報),
     // 所以看裝置名稱:手機本身的按鍵叫 gpio-keys / qpnp_pon 這類,設定時記下遙控器的名稱(prefs remoteName)
     // 用預設對應(大顆 = 音量+、小顆 = Enter;使用者的 i Shutter 就是這樣)。設定頁的設定 / 測試頁 2.0.190 拿掉了
     // (使用者說沒作用);prefs remoteBig / remoteSmall 以前設過的照樣有效
-    private var menuByButton = false     // 面板是遙控器叫出的(頭抬回來不關)
+    private var menuByButton = false     // 面板是遙控器叫出的(不用低頭;頭轉離面板才關)
+    private var menuOutSince = 0L         // 頭轉離遙控器叫出的面板的時間(0 = 還在面板上)
     private var menuTiltRef = 0f          // 叫出時的低頭角度(紅點上下以此為中心)
     // 按鍵順序:一連串很接近的按鍵(大 / 小),停下來後一起判斷
     private val remoteSeq = ArrayList<Int>()
@@ -2199,7 +2215,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun remoteRecenter() { buzz(); startRecenterCountdown() }
 
     /**
-     * 按鍵停下來後:大顆按一下 = 點選、小顆一下 = 面板、小顆兩下 = 置中;
+     * 按鍵停下來後:大顆按一下 = 點選、小顆按一下(兩下也算一下)= 置中;
      * 只有一種訊號的遙控器:一下點選、兩下面板、三下置中
      */
     private fun flushRemote() {
@@ -2218,13 +2234,12 @@ class MainActivity : Activity(), SensorEventListener {
             var j = i
             while (j < seq.size && seq[j] == seq[i]) j++
             val n = j - i
-            if (seq[i] == big) repeat(n) { remoteClick() }
-            else if (n >= 2) remoteRecenter() else remotePanel()
+            if (seq[i] == big) repeat(n) { remoteClick() } else remoteRecenter()
             i = j
         }
     }
 
-    /** 按住連點的每一下:大顆 = 一直快轉(每 0.5 秒 10 秒);小顆 = 跟小慧說話(按住一次只叫一次) */
+    /** 按住連點的每一下:大顆 = 一直快轉(每 0.5 秒 10 秒);小顆 = 叫出 / 收起面板(按住一次只做一次) */
     private fun remoteHoldStep(key: Int, first: Boolean) {
         if (key == remoteBig()) {
             val now = SystemClock.uptimeMillis()
@@ -2234,18 +2249,7 @@ class MainActivity : Activity(), SensorEventListener {
                 presentation?.seekBy(10)
                 showMessage("快轉 ▶▶", "", 900)
             }
-        } else if (first) {
-            buzz()
-            if (renderer.showCompanion) companion.talk()
-            else compNotice("小慧在電影院模式,打開小慧才會在旁邊")
-        }
-    }
-
-    /** 先大後小 = 回到影片的網頁(和面板的「網頁」鈕一樣) */
-    private fun remoteBackToWeb() {
-        if (webCursor || screen == SCREEN_FLIGHT || presentation == null) return
-        buzz()
-        activate(VrMenu.BTN_WEB)
+        } else if (first) remotePanel()
     }
 
     /** 遙控器送來「一下」(放開,或一般鍵盤按住時重複的按下) */
@@ -2263,12 +2267,6 @@ class MainActivity : Activity(), SensorEventListener {
         remoteHoldKey = 0
         handler.removeCallbacks(remoteFlush)
         if (big != small) {
-            // 先大後小
-            if (key == small && remoteSeq.size == 1 && remoteSeq[0] == big) {
-                remoteSeq.clear()
-                remoteBackToWeb()
-                return
-            }
             remoteSeq.add(key)
             // 同一顆很快連續三下以上 = 按住
             if (remoteSeq.size >= 3 && remoteSeq.takeLast(3).all { it == key }) {
@@ -2281,7 +2279,7 @@ class MainActivity : Activity(), SensorEventListener {
                 return
             }
         } else remoteSeq.add(key)
-        handler.postDelayed(remoteFlush, if (key == big && big != small) REMOTE_BIG_WAIT_MS else REMOTE_TAP_MS)
+        handler.postDelayed(remoteFlush, if (big != small) REMOTE_WAIT_MS else REMOTE_TAP_MS)
     }
 
     private fun remoteBig() = prefs.getInt("remoteBig", KeyEvent.KEYCODE_VOLUME_UP)
@@ -2348,6 +2346,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (webCursor) { openWebBar(); return }
         setMenu(true)
         menuByButton = true
+        menuOutSince = 0L
         menuTiltRef = if (VrMenu.lying) -sensorDown else sensorDown
         renderer.cursorX = 0.5f
         renderer.cursorY = (VrMenu.Y0 + VrMenu.Y1) / 2f
@@ -2482,16 +2481,28 @@ class MainActivity : Activity(), SensorEventListener {
         val yt = renderer.mode == VrRenderer.MODE_YT
         val openAt = if (!lying) SIT_OPEN else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
         val closeAt = if (!lying) SIT_CLOSE else if (yt) LIE_CLOSE_YT else if (sphere) LIE_CLOSE else LIE_CLOSE_FLAT
-        // 遙控器小顆按鈕叫出的面板:頭抬回來也不關(再按一次才關),紅點以叫出時的頭為中心
+        // 遙控器小顆按鈕叫出的面板:不用低頭,紅點以叫出時的頭為中心;
+        // 頭轉離面板(紅點超出面板一段)0.5 秒就自動收起
         if (menuOpen && menuByButton) {
             var bYaw = az - menuAz
             if (bYaw > PI) bYaw -= (2 * PI).toFloat()
             if (bYaw < -PI) bYaw += (2 * PI).toFloat()
-            val bx = (0.5f + bYaw / MENU_YAW_RANGE * (VrMenu.X1 - VrMenu.X0)).coerceIn(VrMenu.X0, VrMenu.X1)
+            val rawX = 0.5f + bYaw / MENU_YAW_RANGE * (VrMenu.X1 - VrMenu.X0)
             val bDir = if (lying) -1f else 1f
-            val by = ((VrMenu.Y0 + VrMenu.Y1) / 2f + bDir * (tilt - menuTiltRef) / MENU_Y_RANGE * (VrMenu.Y1 - VrMenu.Y0))
-                .coerceIn(VrMenu.Y0, VrMenu.Y1)
-            smoothCursor(bx, by)
+            val rawY = (VrMenu.Y0 + VrMenu.Y1) / 2f + bDir * (tilt - menuTiltRef) / MENU_Y_RANGE * (VrMenu.Y1 - VrMenu.Y0)
+            val mx = (VrMenu.X1 - VrMenu.X0) * 0.2f
+            val my = (VrMenu.Y1 - VrMenu.Y0) * 0.25f
+            val now = SystemClock.uptimeMillis()
+            if (rawX < VrMenu.X0 - mx || rawX > VrMenu.X1 + mx || rawY < VrMenu.Y0 - my || rawY > VrMenu.Y1 + my) {
+                if (menuOutSince == 0L) menuOutSince = now
+                else if (now - menuOutSince > 500L) {
+                    menuOutSince = 0L
+                    setMenu(false)
+                    panelArmed = false
+                    return@Runnable
+                }
+            } else menuOutSince = 0L
+            smoothCursor(rawX.coerceIn(VrMenu.X0, VrMenu.X1), rawY.coerceIn(VrMenu.Y0, VrMenu.Y1))
             updateMenu(SystemClock.uptimeMillis())
             redraw()
             return@Runnable
