@@ -11,7 +11,7 @@
 
 ## 2. 版本與發佈流程
 - **1.0 自用完整版**:標籤 `v1.0`,已定版,不再修改
-- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**(之後的版本見 VERSIONS.md 最後一筆)
+- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**;2026-12-19 交接時最新 **2.0.195**(之後的版本見 VERSIONS.md)
 - **只有 `main` 和 `claude/vr-app-generation-vxzej7` 會發佈到 Releases**(build.yml 的 `if:`);其他分支只編譯測試。曾經有別的專案分支(LINE 訂餐機器人)從舊版分出去、push 後發佈成 2.0.127,把手機蓋回舊版
 - 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push(這個分支本身就會發佈,不必開 PR;使用者沒要求不要開 PR)
   → GitHub Actions 編譯、跑啟動測試和 `tools/check_pages.py` → 發佈到 Releases 的 `latest`(VrWebPlayer.apk + version.json)
@@ -34,6 +34,11 @@
 | `Updater.kt` | 自動更新(下載 APK,用系統安裝畫面安裝) |
 | `app/src/main/assets/flight.html` | 空中遊覽:Google 3D 地圖飛行、地圖選點、降落街景、散步、VR 轉向邏輯 |
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
+| `PseudoDepth.kt` | 偽 3D 的景深圖(清楚 = 近、模糊 = 遠 + 下面較近),平面 2D / 電影院用 |
+| `StereoBoost.kt` | VR180 / 魚眼「立體加強」:兩眼區塊比對出真實視差,放大前後差距 |
+| `StereoDepth.kt` | 左右3D / VR180 自動對齊用的最遠景物視差 |
+| `CinemaMate.kt` | 電影院陪看小慧(Gemini 對話、看畫面、語音) |
+| `DeoVr.kt` | DeoVR 網頁 / JSON / deeplink 解析,App 播放器 |
 | `OfflineVoice.kt` | 小慧的離線聲音:sherpa-onnx + Matcha 中文女聲 + vocos,第一次用時下載模型(約 130MB) |
 | `tools/check_pages.py` | CI 檢查內建網頁的 JS 語法 |
 
@@ -78,10 +83,9 @@
 **藍牙拍照遙控器**(MainActivity「藍牙拍照遙控器」區塊,2.0.181;使用者有 AB Shutter 類兩顆按鈕的,大顆 iOS、小顆 Android)
 - 使用者的遙控器:大顆 = 音量+、小顆 = Enter;一按就送出按下 + 放開(分不出按住);小米 9 上 `InputDevice.isExternal` 是 false(2.0.181 因此完全沒反應、還會調音量)→ 2.0.186 `isRemoteDevice` 改看裝置名稱:不是 `builtInKeys`(gpio / pon / qpnp / touch / fingerprint…)就算遙控器,設定時記下名稱 prefs `remoteName`
 - `dispatchKeyEvent`:VR 中、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔。2.0.186 還要 `isRemoteDevice`,使用者回報 VR 中小顆連按兩下 = 暫停又播放(沒攔到,Enter 跑到 onKeyDown 的 onSelect)→ 2.0.188 `isRemoteKey`:Enter / 非音量的小顆鍵一律攔;音量+ 除非裝置名稱是 `builtInKeys`(手機本身)也攔(VR 中手機在盒子裡,按不到自己的音量鍵)。不在 VR 不攔(Enter 可能讓系統叫出螢幕鍵盤)
-- `keyLog`:最近 10 次按鍵(鍵、裝置名稱、虛擬、外接、有沒有攔),設定頁遙控器測試最下面顯示,認不出時請使用者截圖
 - (舊,2.0.190 以前)大顆一下 = `remoteClick`(= 拍盒子兩下 `onBoxDoubleTap`,用按下那一刻的紅點,立即);小顆一下 = `remotePanel`(叫出 / 收起面板;網頁紅點模式叫出網頁工具列,等 0.4 秒看有沒有第二下);**小顆連按兩下 = 置中**。兩顆送同一種:一下點選、兩下面板、三下置中(`REMOTE_TAP_MS` 400)。能真的按住的遙控器:按住 1 秒也置中
 - **2.0.194 按法(使用者重新指定)**(`onRemotePress` / `flushRemote` / `remoteHoldStep`):按鍵先放進 `remoteSeq`,停 `REMOTE_WAIT_MS` 0.3 秒才判斷;同一顆很快連三下以上 = 按住(`remoteHoldKey`,隔 0.6 秒沒新的一下算放開)。**大顆一下 = 點選、大顆按住 = 每 0.5 秒快轉 10 秒;小顆一下 = 置中、小顆按住 = 叫出 / 收起面板**。遙控器叫出的面板頭轉離面板(紅點超出面板寬 20% / 高 25%)0.5 秒自動收起(`menuOutSince`)。2.0.191 的「先大後小 = 回網頁」「小顆按住 = 小慧」使用者說不好辨別,拿掉了。一般鍵盤按住送的重複「按下」也算一下一下
-- 遙控器叫出的面板 `menuByButton`:頭抬回來不關,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心
+- 遙控器叫出的面板 `menuByButton`:不用低頭,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心;頭轉離面板 0.5 秒自動收起(2.0.194)
 - 設定頁的「藍牙拍照遙控器」設定 / 測試頁(`showRemoteSetup`、`keyLog`)2.0.190 拿掉(使用者:設定裡沒作用;用預設對應就正確)。程式在 commit 3c98891
 - 遙控器沒有感應器,不能追蹤位置 / 方向;用頭指、按鈕點(和 Cardboard 第二代一樣)
 
@@ -170,7 +174,7 @@
 
 **VR 中的亮度**(`applyVrBrightness`,2.0.190;使用者:長時間高亮度傷眼):設定「螢幕亮度 → VR 中的亮度」滑桿(拖動時即時預覽),prefs `vrBright` -1 = 跟手機設定(預設)/ 1~100%;`setVr` 時用 `window.attributes.screenBrightness` 套用,離開 VR 恢復(不改系統設定)。使用者的手機:自動亮度關、手動亮度滑桿約 18%
 
-**設定頁分類**(`showSettings`,2.0.189;使用者說欄位太多):7 類 `section`(VR 與畫面 / 操作方式 / 網頁與影片 / 空中遊覽 / 電影院陪看 / 螢幕亮度 / 其他),點一下展開 / 收起,一次只開一類(`settingsOpen`),子項目 `child` 縮排、字小一點;改了設定重畫時同一類保持展開。StartupTest 先點「▸ VR 與畫面」再點「VR 檢測」
+**設定頁分類**(`showSettings`,2.0.189;使用者說欄位太多;2.0.194 點開分類後捲到那一類 `settingsFocus`、重畫保持位置 `settingsScroll`):7 類 `section`(VR 與畫面 / 操作方式 / 網頁與影片 / 空中遊覽 / 電影院陪看 / 螢幕亮度 / 其他),點一下展開 / 收起,一次只開一類(`settingsOpen`),子項目 `child` 縮排、字小一點;改了設定重畫時同一類保持展開。StartupTest 先點「▸ VR 與畫面」再點「VR 檢測」
 
 **介面風格**(`Hud.kt`):深藍底、發光藍框、斜切角、線條圖示;全部靜止不動(避免頭暈)。對話框用 `res/values/themes.xml` 的 `HudDialog`;flight.html、start.html 用同樣的 CSS 顏色。
 **我的影片**:只記錄影片位置(content URI),打開清單時檢查,打不開(被移動 / 刪除)就自動移除
@@ -191,6 +195,9 @@
   - VR180 用手操作(原生 MediaPipe tasks-vision 0.10.14、App 內建模型、APK 變 33MB):紅點位置試過兩指中間(亂跑)、拇指尖(握手時移動)、手掌中心(擋在手裡)、手把前端;手的樣子試過發光手(突兀)和鏡頭剪下的真實的手(顏色不對),使用者覺得發光手較好;鏡頭跟著頭轉,要用感應器扣掉頭的轉動;疊加層兩眼同位置會雙影,要放到約 0.6 公尺;隨時偵測手機會燙 → 改成面板「手開 / 手關」;可顯示兩隻手
   - 結論:手機鏡頭在 VR 盒子裡視野窄、手要一直舉著、紅點不夠穩,不如藍牙手把
 - **陀螺儀漂移校正、轉頭延遲預測**:2.0.169 試作(參考 sinnoken/cardboard-vr180),2.0.174 刪除。小米 9 平放量到每分鐘 0 度(遊戲用旋轉向量靜止時自己會校正);延遲預測在 VR180 看不出差別(App 自己畫,延遲本來就小)。熱氣球導覽轉頭會拖,是 3D 地圖網頁畫一張要比較久,不是感應器;提過「時間扭曲」(新畫面還沒好之前先把上一張依頭轉的角度移過去),使用者說先不要。程式在 commit 0ff94a4(HeadFilter.kt、設定頁兩項)
+- **遙控器「先大後小 = 回網頁」、「小顆按住 = 跟小慧說話」**:2.0.191 做、2.0.194 拿掉(使用者:不好辨別)
+- **偽 3D 用在 VR180**:VR180 本來就是真立體,疊偽 3D 會打架 → 改做「立體加強」(用真實視差放大)
+- **自動選 4K / 6K 畫質 + 卡頓階梯式降級、偽裝電腦版瀏覽器拿 4K、解析 m3u8 / mpd 清單**(使用者轉貼的 AI 建議):使用者的網路撐不住 4K(會走走停停),決定**不做**;大部分網站播放器在網頁裡,App 也插手不了(只有 DeoVR 這類 App 播放器可以)。之前偽裝 DeoVR App 的 User-Agent 被安全規則擋過
 - **擷取 YouTube App 畫面放進自己的 VR**:延遲大、容易暈,而且 YouTube App 本身就有 VR 模式,不做
 
 ## 6. Google 地圖金鑰與費用
@@ -216,6 +223,19 @@
 - 2.0.151 VR 網頁工具列 → 尚未回報(1.5 秒是否合適、網頁內區塊捲動的網站會不會誤叫出)
 - 2.0.152 DeoVR 改用 App 播放器 + 魚眼模式 → 尚未回報;測試網址 deovr.com/0skqn4(左右 190 度攤平,VR180)。魚眼數學是等距魚眼,沒有實機驗證過
 - 如果停頓還是有:下一步是 VR 中的「檢測資訊」(App 畫面卡頓、影片掉格、已載入秒數),當時提過、還沒做
+
+### 2026-12-17~19 這一輪:已做、等使用者實測回報
+- 2.0.191 偽 3D(平面 2D 影片全螢幕 / 電影院):使用者說「有一點效果,但不明顯」→ 2.0.195 加「強」(中的 2 倍)、下面較近的比例 0.25 → 0.4。下一步看面板資訊列的「偽3D xx%」:常常很低 = 被自動減弱(smart bypass 太嚴,可放寬 `PseudoDepth` 的 contrast 門檻 0.6~0.9);100% 還不明顯 = 再加大錯開量
+- 2.0.192~193 畫質加強(VR180 / 魚眼 / 360):使用者:「中」有一點效果、沒發燙 → 2.0.195 加「強」(更銳利 + 清晰感)。待回報有沒有黑邊、是否要把預設改成「淡 / 中」(原本說實測不燙再改)
+- 2.0.195 立體加強(VR180 / 魚眼,關 / 中 = 視差 1.5 倍):**完全沒有實機測過**。待回報:立體感、局部扭曲、頭暈、發燙;面板資訊列「立體加強 xx%」= 比對得到的區塊比例
+- 2.0.194 遙控器新按法(大顆一下點選 / 按住快轉;小顆一下置中 / 按住面板、轉頭自動收起)、設定頁點開分類停在那一類:待回報。按住快轉靠「很快連三下」判斷,如果使用者遙控器按住時的連點比 0.3 秒慢,要調 `REMOTE_WAIT_MS` / `REMOTE_HOLD_GAP_MS`
+- 提醒過使用者:VR180 立體感偏弱可以先試把「VR視野」調小幾度(視野設太大畫面被縮小、立體變扁)
+
+### 手機記憶體不足(2026-12-19 討論,使用者說「先都不要改」)
+- 使用者常看到**小米系統**的「應用記憶體不足」提示(不是 App 自己的 toast),想要一個功能鍵改善**整支手機**的背景執行,不只這個 App
+- 說明過 Android 的限制:一般 App 只能 `ActivityManager.killBackgroundProcesses`(權限 KILL_BACKGROUND_PROCESSES,Android 11 還要 QUERY_ALL_PACKAGES 或 `<queries>` 才列得出其他 App)結束別的 App 的背景快取程序,有常駐服務的 App 會自己再起來;不能強制停止、不能限制別的 App 自啟動(只有系統能做)。真正有效的是小米設定:自啟動管理、省電策略(限制背景)、開發者選項「背景處理程序限制」
+- 提過的方案(**未做**):「記憶體整理」功能鍵 = 顯示剩餘記憶體 + 一鍵結束其他 App 背景程序並顯示整理前後差多少 + 捷徑打開小米「清理加速 / 自啟動管理 / 省電策略」(各 MIUI 版本 intent 不同,要實測,打不開就開應用程式設定)+ 可選「進 VR 前自動整理」。上架 Google Play 時可能要拿掉
+- 也提過只改善這個 App 的方案(**未做**):設定「其他」加記憶體檢查(App 各部分用量,低記憶體時寫進閃退紀錄)、App 到背景 `onTrimMemory` 時釋放畫面暫存 / 離線語音、網頁 `pauseTimers`;虛擬螢幕是正方形(直橫切換不重載),改接近畫面比例可省約 40% 畫面暫存但切換可能重排 / 重載;4K 畫質最吃記憶體(虛擬螢幕暫存 + Mipmap 複製)。還不知道使用者的畫質設定是哪一個。另外 `setRendererPriorityPolicy(IMPORTANT)` 讓網頁較不會被關,但系統會更早去關別的 App
 
 ### 討論過、還沒決定(使用者說「先詢問」)
 - **用手控制**:2.0.166 已刪除(見第 5 節)
@@ -247,5 +267,6 @@
 - GitHub 編譯常被 Maven Central 限流(429):settings.gradle.kts 先用 Google 的鏡像站 maven-central.storage-download.googleapis.com;Robolectric 測試時自己下載的 android-all-instrumented 也用 `robolectric.dependency.repo.url` 指到鏡像站(app/build.gradle.kts);還是 429 就重跑一次
 - 雲端環境的網路:已允許 deovr.com、www.deovr.com(其他網站被擋時要請使用者同意加入)
 - 內建網頁:`python3 tools/check_pages.py`(CI 也會跑)
-- 著色器(GLSL):可以用無頭 Chromium 的 WebGL(SwiftShader)編譯、畫測試圖檢查
+- 著色器(GLSL):可以用無頭 Chromium 的 WebGL(SwiftShader)編譯、畫測試圖檢查(手機是 GLSL ES 1.0,和 WebGL1 一樣;`flat` 是保留字,不能當變數名)。做法:用 Python 從 VrRenderer.kt 取出 `VS` 和 `TEX2D_HEAD + FS_180` 等常數字串,在 Playwright 頁面建 WebGL1 程式、上傳測試材質、畫圖存 PNG 看
+- 純計算的類別(`PseudoDepth`、`StereoBoost`、`StereoDepth`)可以只用 junit 在本機跑:K2JVMCompiler 編主程式那個檔 + 測試檔,`java -cp …:junit.jar:hamcrest.jar org.junit.runner.JUnitCore <測試類別>`
 - 真正的效果一定要請使用者在手機上試;改動前後都用繁體中文說明要怎麼測
