@@ -50,7 +50,8 @@ class VrRenderer(
         const val COMP_H = 1000
         private const val P3_W = 128      // 偽 3D:影片縮成 128×72 算清晰度
         private const val P3_H = 72
-        private const val P3_UNIT = 7     // 偽 3D 景深圖的材質位置
+        private const val P3_UNIT = 7     // 偽 3D / 立體加強 景深圖的材質位置
+        private const val SB_S = 160      // 立體加強:每隻眼縮成 160×160 比對
         private const val DEPTH_W = 320   // 深度分析:整個左右3D 畫面縮成 320×90(單眼 160×90)
         private const val DEPTH_H = 90
         const val CAP_W = 448             // 小慧看畫面的截圖寬度(Gemini 只需要小圖)
@@ -143,7 +144,10 @@ class VrRenderer(
             uniform float uYaw;
             uniform float uFish;   // > 0 = 魚眼(值 = 半個視角,弧度);0 = 攤平的經緯度格式
             uniform float uEnh;    // 畫質加強:銳利化強度(0 = 關)
+            uniform float uClar;   // 畫質加強「強」:清晰感(較大範圍的明暗對比)
             uniform vec2 uTexel;   // 來源一個像素的大小(材質座標)
+            uniform sampler2D uDepth;   // 立體加強:每塊比最遠的景物近多少(0.5 = 一樣遠)
+            uniform float uShift;
             varying vec2 vUv;
             // 取樣限制在這隻眼睛的範圍內(不會取到另一眼的畫面)
             vec4 tap(vec2 p) {
@@ -197,6 +201,13 @@ class VrRenderer(
                 float detail = smoothstep(0.02, 0.06, mx - mn);
                 float k = -amp * uEnh * detail;
                 float sharp = (lb + k * (ln + ls + le + lw)) / (1.0 + 4.0 * k);
+                if (uClar > 0.0) {
+                    // 清晰感:和周圍(約 3 個像素外)的平均亮度比,拉開明暗差;很亮 / 很暗的地方少做,不會過曝死黑
+                    vec2 r = uTexel * 2.5;
+                    float around = 0.25 * (luma(tap(uv + r).rgb) + luma(tap(uv - r).rgb)
+                        + luma(tap(uv + vec2(r.x, -r.y)).rgb) + luma(tap(uv + vec2(-r.x, r.y)).rgb));
+                    sharp += clamp(uClar * (sharp - around), -0.04, 0.04) * 4.0 * lb * (1.0 - lb);   // 每點最多改一點點,高反差邊緣不會出黑框
+                }
                 return vec4(clamp(base + (sharp - lb), 0.0, 1.0), 1.0);
             }
             vec4 look(vec2 p) { return uEnh > 0.0 ? enhance(p) : SAMPLE(p); }
@@ -216,6 +227,7 @@ class VrRenderer(
                     float l = length(n.xy);
                     vec2 dir = l > 0.00001 ? n.xy / l : vec2(0.0);
                     vec2 fuv = vec2(0.5 + uYaw, 0.5) + dir * r;
+                    if (uShift != 0.0) fuv.x = clamp(fuv.x + uShift * (texture2D(uDepth, fuv).r - 0.5), 0.0, 1.0);
                     gl_FragColor = look(fuv * uSrc.xy + uSrc.zw);
                     return;
                 }
@@ -226,6 +238,8 @@ class VrRenderer(
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
+                // 立體加強:近的東西兩眼再往相反方向錯開一點(依兩眼比對出的真實前後)
+                if (uShift != 0.0) uv.x = clamp(uv.x + uShift * (texture2D(uDepth, uv).r - 0.5), 0.0, 1.0);
                 uv = uv * uSrc.xy + uSrc.zw;
                 gl_FragColor = look(uv);
             }
@@ -382,8 +396,33 @@ class VrRenderer(
      * pseudoGate = 現在適合用(MainActivity 設:正在看影片、不是網頁紅點)
      */
     @Volatile var pseudo3d = 0f
-    /** 畫質加強(VR180 / 魚眼 / 360):銳利化強度,0 = 關 */
+    /** 畫質加強(VR180 / 魚眼 / 360):銳利化強度,0 = 關;clarity = 「強」的清晰感 */
     @Volatile var enhance = 0f
+    @Volatile var clarity = 0f
+    /** 偽 3D 目前實際的強度(0~1,自動減弱後;顯示用) */
+    val pseudoLevel get() = if (p3Live) pseudo.strength else 0f
+
+    /**
+     * 立體加強(VR180 / 魚眼):視差放大倍數 − 1(0 = 關,0.5 = 前後差距變 1.5 倍);
+     * boostGate = 現在適合用(MainActivity 設:不是網頁紅點)
+     */
+    @Volatile var stereoBoost = 0f
+    @Volatile var boostGate = false
+    /** 立體加強目前比對得到的區塊比例(0~1,顯示用) */
+    val boostLevel get() = if (sbLive) boost.level else 0f
+    private val boost = StereoBoost()
+    private var sbFbo = 0
+    private var sbTex = 0
+    private var sbMapTex = 0
+    private var sbLive = false
+    private var sbAt = 0L
+    private val sbBuf: ByteBuffer = ByteBuffer.allocateDirect(SB_S * 2 * SB_S * 4).order(ByteOrder.nativeOrder())
+    private val sbWork: ByteBuffer = ByteBuffer.allocate(SB_S * 2 * SB_S * 4)
+    private val sbBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var sbDirty = false
+    @Volatile private var sbGen = 0
+    private val sbBytes: ByteBuffer = ByteBuffer.allocateDirect(StereoBoost.GN * StereoBoost.GN).order(ByteOrder.nativeOrder())
+    private val sbExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile var pseudoGate = false
     private val pseudo = PseudoDepth()
     private var p3Fbo = 0
@@ -477,6 +516,7 @@ class VrRenderer(
         val uShift = GLES20.glGetUniformLocation(id, "uShift")
         val uEnh = GLES20.glGetUniformLocation(id, "uEnh")
         val uTexel = GLES20.glGetUniformLocation(id, "uTexel")
+        val uClar = GLES20.glGetUniformLocation(id, "uClar")
     }
 
     // [0] = 直接用 OES 材質,[1] = 用 Mipmap 的 2D 材質
@@ -629,6 +669,12 @@ class VrRenderer(
         pseudo.reset()
         p3DepthTex = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
         uploadPseudo()
+        sbFbo = 0
+        sbLive = false
+        sbGen++
+        boost.reset()
+        sbMapTex = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
+        uploadBoost()
 
         overlay = buildProgram(VS, OVERLAY_FS)
         oPos = GLES20.glGetAttribLocation(overlay, "aPos")
@@ -848,6 +894,23 @@ class VrRenderer(
             pseudo.reset()
         }
         val p3Shift = if (p3) pseudo3d * pseudo.strength else 0f
+        val sb = stereoBoost > 0f && boostGate && !calib && isHalfSphere(m)
+        if (sb) {
+            val now = SystemClock.uptimeMillis()
+            if (!sbLive) { sbLive = true; sbAt = 0L }
+            if (now - sbAt > 250 && !sbBusy.get()) {
+                sbAt = now
+                updateBoost(c)
+            }
+            if (sbDirty) { sbDirty = false; uploadBoost() }
+        } else if (sbLive) {
+            sbLive = false
+            sbGen++
+            boost.reset()
+            uploadBoost()
+        }
+        // 地圖存的是 0.5 + 視差 × 5(視差 = 單眼寬度比例);左眼往右、右眼往左各移一半的加大量
+        val sbShift = if (sb) -0.5f * stereoBoost / 5f else 0f
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         for (eye in 0..1) {
             val r = fitRect(eyeW.toFloat(), viewH.toFloat())
@@ -905,7 +968,7 @@ class VrRenderer(
                 // VR180 / 魚眼依影片自動對齊:左眼往左、右眼往右各轉一半,讓遠方景物左右重合
                 val yaw = if (isHalfSphere(m)) side * autoIpd * 0.5f else 0f
                 val fish = if (m == MODE_FISHEYE) (ang / 2).toFloat() else 0f
-                drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat(), yaw, fish)
+                drawSphere(sx, sy, ox, oy, eyeW.toFloat() / viewH, lon.toFloat(), yaw, fish, side * sbShift)
             } else if (isCurved()) {
                 GLES20.glViewport((cx - eyeW / 2f).toInt(), 0, eyeW, viewH)
                 drawCurve(sx, sy, ox, oy, eyeW.toFloat() / viewH, side, side * p3Shift)
@@ -951,7 +1014,8 @@ class VrRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawSphere(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, lonScale: Float, yaw: Float, fish: Float) {
+    private fun drawSphere(sx: Float, sy: Float, ox: Float, oy: Float, aspect: Float, lonScale: Float, yaw: Float, fish: Float,
+                           shift: Float = 0f) {
         val p = sphereProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
@@ -965,6 +1029,8 @@ class VrRenderer(
         GLES20.glUniform1f(p.uYaw, yaw)
         GLES20.glUniform1f(p.uFish, fish)
         GLES20.glUniform1f(p.uEnh, enhance)
+        GLES20.glUniform1f(p.uClar, clarity)
+        bindPseudo(p, shift, sbMapTex)
         GLES20.glUniform2f(p.uTexel, 1f / srcW.coerceAtLeast(1), 1f / srcH.coerceAtLeast(1))
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -1108,10 +1174,10 @@ class VrRenderer(
     }
 
     /** 偽 3D:景深圖材質固定在 P3_UNIT(沒開時 shift = 0,著色器不讀) */
-    private fun bindPseudo(p: Prog, shift: Float) {
+    private fun bindPseudo(p: Prog, shift: Float, tex: Int = p3DepthTex) {
         if (p.uDepth < 0) return
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + P3_UNIT)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, p3DepthTex)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glUniform1i(p.uDepth, P3_UNIT)
         GLES20.glUniform1f(p.uShift, shift)
@@ -1133,6 +1199,73 @@ class VrRenderer(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** 立體加強的地圖上傳成 20×20 灰階材質(0.5 + 視差 × 5) */
+    private fun uploadBoost() {
+        sbBytes.position(0)
+        for (v in boost.grid) sbBytes.put(((0.5f + v * 5f) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte())
+        sbBytes.position(0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + P3_UNIT)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sbMapTex)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, StereoBoost.GN, StereoBoost.GN, 0,
+            GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, sbBytes)
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** 立體加強:左右眼各縮成 160×160 讀回,在背景執行緒比對(約 250ms 一次,算完下一格上傳) */
+    private fun updateBoost(c: FloatArray) {
+        if (sbFbo == 0) {
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0); sbTex = ids[0]
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sbTex)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, SB_S * 2, SB_S, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glGenFramebuffers(1, ids, 0); sbFbo = ids[0]
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sbFbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, sbTex, 0)
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            if (!ok) { stereoBoost = 0f; return }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sbFbo)
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        val sx = c[2] * 0.5f
+        for (eye in 0..1) {
+            GLES20.glViewport(eye * SB_S, 0, SB_S, SB_S)
+            drawVideo(0f, 0f, sx, c[3], c[0] + eye * sx, c[1])
+        }
+        sbBuf.position(0)
+        GLES20.glReadPixels(0, 0, SB_S * 2, SB_S, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, sbBuf)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        sbBuf.position(0)
+        sbWork.position(0)
+        sbWork.put(sbBuf)
+        val gen = sbGen
+        sbBusy.set(true)
+        try {
+            sbExec.execute {
+                try {
+                    if (gen == sbGen) {
+                        boost.update(sbWork, SB_S * 2, SB_S)
+                        if (gen == sbGen) sbDirty = true
+                    }
+                } catch (e: Throwable) {
+                    Log.w("VrRenderer", "stereo boost", e)
+                } finally { sbBusy.set(false) }
+            }
+        } catch (e: Throwable) { sbBusy.set(false) }
     }
 
     /** 偽 3D:影片縮小讀回 → 算景深圖(約 150ms 一次) */
@@ -1230,6 +1363,8 @@ class VrRenderer(
         GLES20.glUniform1f(p.uYaw, 0f)
         GLES20.glUniform1f(p.uFish, 0f)
         GLES20.glUniform1f(p.uEnh, 0f)
+        GLES20.glUniform1f(p.uClar, 0f)
+        bindPseudo(p, 0f, sbMapTex)
         bindQuad(p.aPos, p.aUv)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }

@@ -140,6 +140,7 @@ class VrMenu {
     var settingsPage = false
     var buttons = VIDEO_BUTTONS     // 目前顯示的按鈕(依功能切換)
     var infoText: String? = null    // 資訊列文字;null = 顯示影片時間
+    var extraInfo = ""              // 影片時接在資訊列後面(偽 3D / 立體加強目前的強度)
     var flyPaused = false
     var flyLanded = false
     var walking = false        // 街景自動散步中
@@ -480,7 +481,7 @@ class VrMenu {
         val info = infoText ?: run {
             val time = if (canSeek()) "${fmt(current)} / ${fmt(duration)}" else "找不到可控制的影片"
             val state = if (hasVideo && paused) "    已暫停" else ""
-            "$time$state    音量 $volume    ${MODE_NAMES[mode]}"
+            "$time$state    音量 $volume    ${MODE_NAMES[mode]}" + (if (extraInfo.isEmpty()) "" else "    $extraInfo")
         }
         val my = (infoTop + infoBottom) / 2
         hp.text.textSize = 30f

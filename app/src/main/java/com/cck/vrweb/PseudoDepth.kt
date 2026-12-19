@@ -18,7 +18,7 @@ class PseudoDepth {
         const val GW = 32
         const val GH = 18
         private const val BLEND = 0.35f       // 每次更新往新結果靠多少(約 150ms 一次 → 約 0.5 秒)
-        private const val SLOPE = 0.25f       // 「下面比較近」佔多少
+        private const val SLOPE = 0.4f        // 「下面比較近」佔多少(2.0.195 由 0.25 加高,立體感比較明顯)
     }
 
     val grid = FloatArray(GW * GH) { 0.5f }

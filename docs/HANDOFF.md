@@ -54,6 +54,14 @@
 - 飛低下限 `MIN_ABOVE = 40` 公尺(地標頂端上方);面板飛高 / 飛低每次 1.3 倍(MainActivity `bumpFlight`)
 - 到新位置先等 3D 地圖成形(`gmp-steadychange`,最多 10 秒)
 
+**立體加強**(`StereoBoost.kt` + VrRenderer FS_180,2.0.195;VR180 / 魚眼)
+- `renderer.stereoBoost`(VR 設定「立體加強」關 / 中 = 0.5,pref `m{模式}_sboost`,在 `halfSphereSettings`);`boostGate` 由 `autoAdjust` 設(不是網頁紅點)
+- 約 250ms:兩眼各畫成 160×160 讀回(`updateBoost`),複製後丟 `sbExec` 背景執行緒 `StereoBoost.update`:20×20 格,每格 12×12 去平均 SAD 在同一列 ±10% 搜尋,紋理太少 / 不唯一(最好 > 次好 × 0.8)不採用,拋物線小數;最遠 = 85% 分位數,rel = 視差 − 最遠(≤ 0,最多 −5%);有權重模糊補洞;時間平滑。算完 `sbDirty`,下一格 `uploadBoost`(灰階 0.5 + rel × 5)
+- 著色器:`uv.x += uShift × (地圖 − 0.5)`,`uShift = side × (−0.5 × stereoBoost / 5)` → 左眼 +a·d/2、右眼 −a·d/2,視差變 (1+a) 倍。和偽 3D 共用材質位置 7、不同材質
+- 測試 `StereoBoostTest`(近的方塊變負、背景 0;平坦不加強)。WebGL 驗證過左眼近處往右、右眼往左
+- 面板資訊列 `menu.extraInfo` 顯示「偽3D xx%」/「立體加強 xx%」(`pseudoLevel` / `boostLevel`)
+- 畫質加強「強」= uEnh 0.22 + 清晰感 uClar 0.3(和 2.5 像素外四點平均比,每點最多 ±0.04,亮 / 暗處少做);偽 3D「強」0.016、`SLOPE` 0.4
+
 **畫質加強**(VrRenderer FS_180,2.0.192)
 - 只在球面模式(VR180 / 魚眼 / 360):`renderer.enhance`(VR 設定「畫質加強」關 / 淡 0.09 / 中 0.16;pref `m{模式}_enh`;在 `sphereSettings`)
 - 著色器 `look()`:uEnh > 0 時用 `enhance()` = Catmull-Rom 五次取樣放大 + 依上下左右亮度梯度沿邊緣方向取兩點混 30%(抹鋸齒)+ CAS 式自適應銳利化(只算亮度,避免彩色鑲邊)。約 11 次取樣 / 像素;`tap()` 限制在這隻眼的來源範圍內;`uTexel` = 1/srcW、1/srcH

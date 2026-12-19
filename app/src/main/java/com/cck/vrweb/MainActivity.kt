@@ -977,12 +977,12 @@ class MainActivity : Activity(), SensorEventListener {
         fun show(v: Float) = label?.invoke(v) ?: format.format(v)
     }
 
-    private fun offLightMid(v: Float) = when (v.roundToInt()) { 1 -> "淡"; 2 -> "中"; else -> "關" }
+    private fun offLightMid(v: Float) = when (v.roundToInt()) { 1 -> "淡"; 2 -> "中"; 3 -> "強"; else -> "關" }
 
     // 偽 3D(2D 轉立體):關 / 淡 / 中,平面 2D 和電影院各自存,預設關
     private val pseudoSetting by lazy {
-        Setting("p3d", "偽3D", 1f, 0f, 2f, "%.0f", { 0f }, ::offLightMid) {
-            renderer.pseudo3d = when (it.roundToInt()) { 1 -> 0.004f; 2 -> 0.008f; else -> 0f }
+        Setting("p3d", "偽3D", 1f, 0f, 3f, "%.0f", { 0f }, ::offLightMid) {
+            renderer.pseudo3d = when (it.roundToInt()) { 1 -> 0.004f; 2 -> 0.008f; 3 -> 0.016f; else -> 0f }
         }
     }
 
@@ -1023,11 +1023,17 @@ class MainActivity : Activity(), SensorEventListener {
         Setting("gap", "中間空隙", 0.005f, 0f, 0.2f, "%.3f", { prefs.getFloat("gapSphere", 0.03f) }) { renderer.gap = it },
         Setting("depth", "面板距離", 0.005f, -0.1f, 0.1f, "%+.3f", { prefs.getFloat("panelDepth", 0f) }) { renderer.panelDepth = it },
         lensSetting,
-        // 畫質加強:1080p 等低畫質 VR180 放大時邊緣比較銳利(關 / 淡 / 中,預設關)
-        Setting("enh", "畫質加強", 1f, 0f, 2f, "%.0f", { 0f }, ::offLightMid) {
-            renderer.enhance = when (it.roundToInt()) { 1 -> 0.09f; 2 -> 0.16f; else -> 0f }
+        // 畫質加強:1080p 等低畫質 VR180 放大時邊緣比較銳利(關 / 淡 / 中 / 強,預設關;強 = 更銳利 + 清晰感)
+        Setting("enh", "畫質加強", 1f, 0f, 3f, "%.0f", { 0f }, ::offLightMid) {
+            val v = it.roundToInt()
+            renderer.enhance = when (v) { 1 -> 0.09f; 2 -> 0.16f; 3 -> 0.22f; else -> 0f }
+            renderer.clarity = if (v == 3) 0.3f else 0f
         },
     ) }
+
+    // VR180 / 魚眼多一項「立體加強」(關 / 中):比對兩眼的真實前後,把前後差距放大 1.5 倍
+    private val halfSphereSettings by lazy { sphereSettings + Setting("sboost", "立體加強", 1f, 0f, 1f, "%.0f", { 0f },
+        { v -> if (v.roundToInt() == 1) "中" else "關" }) { renderer.stereoBoost = if (it.roundToInt() == 1) 0.5f else 0f } }
 
     // 播放速度(所有模式共用,不存)
     private val speeds = floatArrayOf(0.5f, 1f, 1.5f)
@@ -1065,6 +1071,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun modeSettings(m: Int) = when {
+        VrRenderer.isHalfSphere(m) -> halfSphereSettings
         VrRenderer.isSphere(m) -> sphereSettings
         m == VrRenderer.MODE_CURVE -> curveSettings
         m == VrRenderer.MODE_SBS -> sbsSettings
@@ -1087,6 +1094,8 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.fovDeg = prefs.getFloat("fov", 90f)
         renderer.pseudo3d = 0f   // 只有平面 2D / 電影院的設定裡有偽 3D
         renderer.enhance = 0f    // 只有球面模式(VR180 / 魚眼 / 360)有畫質加強
+        renderer.clarity = 0f
+        renderer.stereoBoost = 0f   // 只有 VR180 / 魚眼有立體加強
         for (st in currentSettings()) st.apply(settingValue(st))
         redraw()
     }
@@ -3241,6 +3250,7 @@ class MainActivity : Activity(), SensorEventListener {
         // 偽 3D 只在看影片時:平面 2D 要影片全螢幕(網頁文字不要立體),電影院本來就只有影片
         renderer.pseudoGate = !webCursor && screen != SCREEN_FLIGHT &&
             ((m == VrRenderer.MODE_2D && p.isFullscreen) || m == VrRenderer.MODE_CURVE)
+        renderer.boostGate = !webCursor && screen != SCREEN_FLIGHT && VrRenderer.isHalfSphere(m)
         if (on && m == VrRenderer.MODE_2D && !webCursor && p.isFullscreen) {
             p.videoRect(false) { r ->
                 autoZoomTarget = if (r == null || (r[2] > 0.97f && r[3] > 0.97f)) 1f else renderer.fitZoomFactor(r[2], r[3])
@@ -3555,6 +3565,12 @@ class MainActivity : Activity(), SensorEventListener {
             return
         }
         menu.infoText = null
+        // 偽 3D / 立體加強開著時,資訊列顯示目前實際的強度(畫面看不出前後時會自動減弱)
+        menu.extraInfo = when {
+            renderer.pseudo3d > 0f -> "偽3D ${(renderer.pseudoLevel * 100).roundToInt()}%"
+            renderer.stereoBoost > 0f -> "立體加強 ${(renderer.boostLevel * 100).roundToInt()}%"
+            else -> ""
+        }
         presentation?.videoStatus { st ->
             menu.hasVideo = st != null
             if (st != null) {
