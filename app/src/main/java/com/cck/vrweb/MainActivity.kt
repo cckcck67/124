@@ -291,10 +291,11 @@ class MainActivity : Activity(), SensorEventListener {
             addView(starButton)
             addView(iconButton("vr", desc = "VR") { setVr(true) })
         }
+        // 叫出網址列:原本用文字「≡」,改成和其他按鈕一樣的線條圖示(介面健檢 C2)
         barButton = Button(this).apply {
-            text = "≡"
-            textSize = 22f
-            setTextColor(Hud.TEXT)
+            contentDescription = "網址列"
+            foreground = HudIconDrawable("menu", dp(28))
+            foregroundGravity = Gravity.CENTER
             background = HudFrameDrawable(resources.displayMetrics.density, 7f, padH = 0f, padV = 0f)
             alpha = 0.7f
             setOnClickListener { showBar() }
@@ -382,10 +383,14 @@ class MainActivity : Activity(), SensorEventListener {
     private fun buildHome(): View {
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val tiles = listOf(
-            tile("網頁瀏覽", "YouTube・各種網站", "globe", "01 // WEB", true) { goWeb() },
-            tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "02 // FLIGHT", true) { goFlight() },
-            tile("我的影片", "手機裡的 3D / 360 影片", "video", "03 // VIDEO", true) { showMyVideos() },
-            tile("編輯旅程", "即將推出", "pencil", "04 // LOCKED", false) { toast("編輯旅程還在規劃中,敬請期待") },
+            tile("網頁瀏覽", "YouTube・各種網站", "globe", "", true) { goWeb() },
+            tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "", true) { goFlight() },
+            tile("我的影片", "手機裡的 3D / 360 影片", "video", "", true) { showMyVideos() },
+            // 原本的「編輯旅程・即將推出」佔四分之一首頁、點了沒作用 → 改成「繼續觀看」(介面健檢 B1)
+            loadContinue().let { cw ->
+                tile("繼續觀看", if (cw == null) "還沒有看過的影片" else "${cw.name}・看到 ${VrMenu.fmt(cw.pos)}",
+                    "replay", "", cw != null) { if (cw != null) resumeContinue(cw) else bigNotice("還沒有看過的影片", "看過的影片會出現在這裡") }
+            },
         )
         for (r in 0 until 2) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -397,36 +402,111 @@ class MainActivity : Activity(), SensorEventListener {
             grid.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         return hudPage().apply {
-            addView(header("WebVR", false, iconButton("wrench", "設定") { showSettings() }, "VIRTUAL TRAVEL SYSTEM"))
+            addView(header("VR 網頁播放器", false, iconButton("wrench", "設定") { showSettings() }))
             addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
                 setMargins(dp(14), 0, dp(14), 0)
             })
-            // 最下面:左邊狀態燈,右邊版本
+            // 最下面:左邊藍牙遙控器有沒有連上,右邊版本(介面健檢 B2:英文裝飾字改成有用的中文)
             addView(FrameLayout(context).apply {
                 setPadding(dp(24), dp(2), dp(24), dp(12))
                 addView(TextView(context).apply {
-                    text = android.text.SpannableString("●  SYSTEM ONLINE").apply {
-                        setSpan(android.text.style.ForegroundColorSpan(Hud.GREEN), 0, 1, 0)
-                    }
-                    setTextColor(0xFF4F8FC6.toInt())
-                    textSize = 11f
-                    letterSpacing = 0.2f
-                    typeface = android.graphics.Typeface.MONOSPACE
+                    homeRemoteLabel = this
+                    textSize = Hud.SP_SUB
+                    updateRemoteLabel()
                 }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START))
                 addView(TextView(context).apply {
-                    text = "VER " + versionName()
-                    setTextColor(0xFF4F8FC6.toInt())
-                    textSize = 11f
-                    letterSpacing = 0.2f
-                    typeface = android.graphics.Typeface.MONOSPACE
+                    text = "版本 " + versionName()
+                    setTextColor(Hud.SUB)
+                    textSize = Hud.SP_SUB
                 }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END))
             })
         }
     }
 
+    // ---------------- 首頁:藍牙遙控器連線狀態 ----------------
+    private var homeRemoteLabel: TextView? = null
+
+    /** 現在有沒有連著的藍牙遙控器(看輸入裝置:不是手機本身的按鍵、會送按鍵) */
+    private fun remoteConnected(): Boolean = try {
+        android.view.InputDevice.getDeviceIds().any { id ->
+            val d = android.view.InputDevice.getDevice(id)
+            d != null && !d.isVirtual && d.supportsSource(android.view.InputDevice.SOURCE_KEYBOARD) && isRemoteDevice(d)
+        }
+    } catch (e: Exception) { false }
+
+    private fun updateRemoteLabel() {
+        val tv = homeRemoteLabel ?: return
+        val on = remoteConnected()
+        tv.text = android.text.SpannableString("●  遙控器:" + if (on) "已連線" else "未連線").apply {
+            setSpan(android.text.style.ForegroundColorSpan(if (on) Hud.GREEN else Hud.DIM), 0, 1, 0)
+        }
+        tv.setTextColor(if (on) Hud.TEXT else Hud.SUB)
+    }
+
+    private val inputListener = object : android.hardware.input.InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(id: Int) { handler.post { updateRemoteLabel() } }
+        override fun onInputDeviceRemoved(id: Int) { handler.post { updateRemoteLabel() } }
+        override fun onInputDeviceChanged(id: Int) { handler.post { updateRemoteLabel() } }
+    }
+
+    // ---------------- 首頁:繼續觀看(介面健檢 B1)----------------
+    // prefs cont = {k: "web" / "local", u: 網址或檔案位置, n: 名稱, p: 秒數, d: 長度};播放中每 5 秒更新
+    private class ContinueItem(val local: Boolean, val url: String, val name: String, val pos: Double)
+
+    private fun loadContinue(): ContinueItem? = try {
+        val o = org.json.JSONObject(prefs.getString("cont", "") ?: "")
+        val u = o.optString("u")
+        if (u.isEmpty()) null else ContinueItem(o.optString("k") == "local", u, o.optString("n").ifEmpty { u }, o.optDouble("p", 0.0))
+    } catch (e: Exception) { null }
+
+    private fun resumeContinue(cw: ContinueItem) {
+        if (cw.local) {
+            val uri = Uri.parse(cw.url)
+            val ok = try { contentResolver.openFileDescriptor(uri, "r")?.close(); true } catch (e: Exception) { false }
+            if (!ok) {
+                prefs.edit().remove("cont").apply()
+                bigNotice("找不到這部影片", "可能已經被移動或刪除")
+                showOverlay(buildHome())
+                return
+            }
+            playVideo(uri, cw.name, cw.pos)
+        } else {
+            screen = SCREEN_WEB
+            subScreen = false
+            showOverlay(null)
+            menu.buttons = VrMenu.VIDEO_BUTTONS
+            applySettings()
+            openUrl(cw.url, cw.pos)
+        }
+    }
+
+    /** 播放中記下「繼續觀看」(本機影片也記在 vpos,我的影片清單顯示「看到幾分」) */
+    private fun saveContinue(pos: Double, dur: Double) {
+        val local = screen == SCREEN_VIDEO
+        val cur = curLocal
+        val o = org.json.JSONObject()
+        if (local) {
+            if (cur == null) return
+            o.put("k", "local").put("u", cur.first).put("n", cur.second)
+            try {
+                val m = org.json.JSONObject(prefs.getString("vpos", "{}") ?: "{}")
+                m.put(cur.first, org.json.JSONArray().put(pos).put(dur))
+                prefs.edit().putString("vpos", m.toString()).apply()
+            } catch (e: Exception) {}
+        } else {
+            val url = presentation?.currentUrl ?: return
+            if (!isWebPage(url)) return
+            o.put("k", "web").put("u", url).put("n", presentation?.currentTitle?.takeIf { it.isNotBlank() } ?: url)
+        }
+        o.put("p", pos).put("d", dur)
+        prefs.edit().putString("cont", o.toString()).apply()
+    }
+
+    private var curLocal: Pair<String, String>? = null   // 正在播的本機影片(檔案位置, 名稱)
+
     private fun settingRow(text: String, onClick: () -> Unit) = Button(this).apply {
         this.text = text
-        textSize = 19f
+        textSize = Hud.SP_BODY
         isAllCaps = false
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
         setTextColor(Hud.TEXT)
@@ -507,8 +587,29 @@ class MainActivity : Activity(), SensorEventListener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, dp(16), dp(16))
         }
-        fun child(text: String, onClick: () -> Unit) {
-            list.addView(settingRow(text, onClick).apply { textSize = 17f },
+        /**
+         * 一列設定(介面健檢 E1):第一行 名稱(大)+ 目前的值(亮色;開 / 關用綠點 / 灰點),第二行灰色說明。
+         * 仍然是一顆按鈕(整列點一下)
+         */
+        fun child(name: String, value: String?, desc: String?, onClick: () -> Unit) {
+            val sb = android.text.SpannableStringBuilder(name)
+            if (value != null) {
+                sb.append("    ")
+                val st = sb.length
+                val v = when (value) { "開" -> "● 開"; "關" -> "○ 關"; else -> value }
+                sb.append(v)
+                val col = when (value) { "開" -> Hud.GREEN; "關" -> Hud.DIM; else -> Hud.BRIGHT }
+                sb.setSpan(android.text.style.ForegroundColorSpan(col), st, sb.length, 0)
+                sb.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), st, sb.length, 0)
+            }
+            if (!desc.isNullOrEmpty()) {
+                sb.append("\n")
+                val st = sb.length
+                sb.append(desc)
+                sb.setSpan(android.text.style.ForegroundColorSpan(Hud.SUB), st, sb.length, 0)
+                sb.setSpan(android.text.style.AbsoluteSizeSpan(Hud.SP_SUB.toInt(), true), st, sb.length, 0)
+            }
+            list.addView(settingRow("", onClick).apply { text = sb; textSize = Hud.SP_BODY },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { setMargins(dp(28), dp(3), 0, dp(3)) })
         }
@@ -516,28 +617,35 @@ class MainActivity : Activity(), SensorEventListener {
         fun section(title: String, summary: String, rows: () -> Unit) {
             val i = idx++
             val open = settingsOpen == i
-            val head = settingRow((if (open) "▾ " else "▸ ") + title + "\n" + summary) {
+            val headText = android.text.SpannableStringBuilder((if (open) "▾ " else "▸ ") + title).apply {
+                append("\n")
+                val st = length
+                append(summary)
+                setSpan(android.text.style.ForegroundColorSpan(Hud.SUB), st, length, 0)
+                setSpan(android.text.style.AbsoluteSizeSpan(Hud.SP_SUB.toInt(), true), st, length, 0)
+            }
+            val head = settingRow("") {
                 settingsOpen = if (open) -1 else i
                 settingsFocus = !open
                 showSettings()
-            }.apply { setTextColor(Hud.BRIGHT) }
+            }.apply { setTextColor(Hud.BRIGHT); text = headText; textSize = Hud.SP_TITLE }
             list.addRow(head)
             if (open) openHeader = head
             if (open) rows()
         }
 
         section("VR 與畫面", "畫質、VR 檢測、依影片自動調整") {
-            child("畫質:" + QUALITY_NAMES[quality]) { chooseQuality() }
-            child("VR 檢測(左右間距、鏡片、空隙、畫面大小):" +
-                    if (prefs.getBoolean("calibrated", false)) "已完成,可重新檢測" else "尚未檢測") { startCalibration() }
-            child("依影片自動調整(2D 畫面大小、左右3D 深度、VR180 左右對齊):" +
-                    if (prefs.getBoolean("autoAdjust", true)) "開" else "關") {
+            child("畫質", QUALITY_NAMES[quality], "越高越清楚,但越耗電、越燙") { chooseQuality() }
+            child("VR 檢測", if (prefs.getBoolean("calibrated", false)) "已完成" else "尚未檢測",
+                "左右間距、鏡片、空隙、畫面大小;點一下重新檢測") { startCalibration() }
+            child("依影片自動調整", if (prefs.getBoolean("autoAdjust", true)) "開" else "關",
+                "2D 畫面大小、左右3D 深度、VR180 左右對齊") {
                 prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
                 showSettings()
             }
         }
         section("操作方式", "拍盒子兩下") {
-            child("拍盒子兩下點選的靈敏度:" + KNOCK_NAMES[prefs.getInt("knock", 1).coerceIn(0, 2)]) {
+            child("拍盒子兩下的靈敏度", KNOCK_NAMES[prefs.getInt("knock", 1).coerceIn(0, 2)], "VR 中拍兩下 = 點選") {
                 val dlg = AlertDialog.Builder(this@MainActivity)
                     .setTitle("拍盒子兩下(VR 中代替點選)")
                     .setSingleChoiceItems(KNOCK_NAMES, prefs.getInt("knock", 1).coerceIn(0, 2)) { d, k ->
@@ -552,34 +660,34 @@ class MainActivity : Activity(), SensorEventListener {
             }
         }
         section("網頁與影片", "擋廣告、DeoVR 影片畫質") {
-            child("擋廣告(小窗廣告、彈出視窗、自動按「跳過廣告」):" +
-                    if (prefs.getBoolean("adBlock", true)) "開" else "關") {
+            child("擋廣告", if (prefs.getBoolean("adBlock", true)) "開" else "關",
+                "小窗廣告、彈出視窗、自動按「跳過廣告」") {
                 val on = !prefs.getBoolean("adBlock", true)
                 prefs.edit().putBoolean("adBlock", on).apply()
                 presentation?.adBlock = on
                 toast(if (on) "擋廣告已開啟,重新整理網頁後生效" else "擋廣告已關閉,重新整理網頁後生效")
                 showSettings()
             }
-            child("DeoVR 影片畫質(用 App 播放器播):" +
-                    if (prefs.getInt("deovrMaxH", 1080) <= 1080) "1080p(建議,不燙不頓)" else "最高(手機解得動的最大)") {
+            child("DeoVR 影片畫質", if (prefs.getInt("deovrMaxH", 1080) <= 1080) "1080p" else "最高",
+                if (prefs.getInt("deovrMaxH", 1080) <= 1080) "建議,不燙不頓" else "手機解得動的最大") {
                 prefs.edit().putInt("deovrMaxH", if (prefs.getInt("deovrMaxH", 1080) <= 1080) 4096 else 1080).apply()
                 showSettings()
             }
         }
         section("空中遊覽", "Google 金鑰:" + if (prefs.getString("mapsKey", "").isNullOrBlank()) "未設定" else "已設定") {
-            child("Google 金鑰:" + if (prefs.getString("mapsKey", "").isNullOrBlank()) "未設定" else "已設定") { askMapsKey() }
-            child("Google 金鑰申請、帳單與用量上限教學") { showKeyHelp() }
+            child("Google 金鑰", if (prefs.getString("mapsKey", "").isNullOrBlank()) "未設定" else "已設定", "空中遊覽的 3D 地圖、街景要用") { askMapsKey() }
+            child("Google 金鑰教學", null, "申請、帳單與用量上限") { showKeyHelp() }
         }
         section("電影院陪看(小慧)", (if (companion.enabled) "開" else "關") + ",聲音、位置、看畫面、Gemini 金鑰") {
-            child("小慧:" + (if (companion.enabled) "開" else "關") + ",換照片") { showCompanionSettings() }
-            child("聲音:" + CinemaMate.voiceLabel(companion.voice()) + "(點一下選擇、試聽)") { chooseCompanionVoice() }
-            child("大小和位置(拉近、放大、高低)") { adjustCompanion() }
-            child("看畫面(說話時把影片畫面給她看,比較聊得起來):" + if (companion.sees) "開" else "關") {
+            child("小慧", if (companion.enabled) "開" else "關", "開關、換照片") { showCompanionSettings() }
+            child("聲音", CinemaMate.voiceLabel(companion.voice()), "點一下選擇、試聽") { chooseCompanionVoice() }
+            child("大小和位置", null, "拉近、放大、高低") { adjustCompanion() }
+            child("看畫面", if (companion.sees) "開" else "關", "說話時把影片畫面給她看,比較聊得起來") {
                 prefs.edit().putBoolean("compSee", !companion.sees).apply()
                 showSettings()
             }
-            child("Gemini 金鑰:" + if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定") { askGeminiKey() }
-            child("回話速度紀錄(哪一段比較慢)") {
+            child("Gemini 金鑰", if (prefs.getString("geminiKey", "").isNullOrBlank()) "未設定" else "已設定", "小慧聊天要用") { askGeminiKey() }
+            child("回話速度紀錄", null, "哪一段比較慢") {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("小慧回話速度(最近 10 次)")
                     .setMessage(companion.speedLog())
@@ -589,11 +697,11 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val crashes = if (crashFile.exists()) crashFile.readText().split("\n【").count { it.isNotBlank() } else 0
         section("螢幕亮度", "VR 中:" + vrBrightnessText()) {
-            child("VR 中的亮度:" + vrBrightnessText() + "(點一下調整)") { chooseVrBrightness() }
+            child("VR 中的亮度", vrBrightnessText(), "點一下調整;拖動時螢幕會跟著變") { chooseVrBrightness() }
         }
         section("其他", "閃退紀錄、檢查更新(目前版本 ${versionName()})") {
-            child("閃退紀錄:" + if (crashes == 0) "沒有" else "$crashes 筆") { showCrashLog() }
-            child("檢查更新(目前版本 ${versionName()})") {
+            child("閃退紀錄", if (crashes == 0) "沒有" else "$crashes 筆", null) { showCrashLog() }
+            child("檢查更新", null, "目前版本 ${versionName()}") {
                 Updater(this@MainActivity) { hideSystemBars() }.check(manual = true)
             }
         }
@@ -649,7 +757,7 @@ class MainActivity : Activity(), SensorEventListener {
         val tv = TextView(this).apply {
             this.text = text.ifEmpty { "沒有紀錄" }
             setTextIsSelectable(true)
-            textSize = 12f
+            textSize = Hud.SP_SUB   // 介面健檢 E2:原本 12
             setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         val b = AlertDialog.Builder(this)
@@ -669,45 +777,82 @@ class MainActivity : Activity(), SensorEventListener {
         dlg.show()
     }
 
-    /** 我的影片:從手機選影片加入清單,點一下播放、長按移除 */
+    /**
+     * 我的影片:從手機選影片加入清單,點一下播放。
+     * 介面健檢 D1 / D2:每列有縮圖、格式、長度、看到幾分,右邊一顆看得到的「移除」(長按也可以)
+     */
     private fun showMyVideos() {
         val items = removeMissingVideos()
-        val listView = ListView(this).apply {
-            adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_list_item_1,
-                items.map { it.second }) {
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
-                    (super.getView(position, convertView, parent) as TextView).apply {
-                        setTextColor(Hud.TEXT)
-                        textSize = 19f
-                        background = HudFrameDrawable(resources.displayMetrics.density, 10f, padH = 20f, padV = 14f)
-                        setCompoundDrawables(HudIconDrawable("video", dp(26)), null, null, null)
-                        compoundDrawablePadding = dp(14)
-                    }
-            }
-            divider = null
-            dividerHeight = dp(10)
-            selector = android.graphics.drawable.ColorDrawable(0)
+        val vpos = try { org.json.JSONObject(prefs.getString("vpos", "{}") ?: "{}") } catch (e: Exception) { org.json.JSONObject() }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(6), dp(16), dp(16))
-            clipToPadding = false
-            setOnItemClickListener { _, _, i, _ -> playVideo(Uri.parse(items[i].first), items[i].second) }
-            setOnItemLongClickListener { _, _, i, _ ->
-                val dlg = AlertDialog.Builder(context)
-                    .setTitle("從清單移除?")
-                    .setMessage(items[i].second + "\n(只從清單移除,不會刪除手機裡的檔案)")
-                    .setPositiveButton("移除") { _, _ ->
-                        val list = loadMyVideos().filter { it.first != items[i].first }
-                        saveMyVideos(list)
-                        try {
-                            contentResolver.releasePersistableUriPermission(
-                                Uri.parse(items[i].first), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        } catch (e: Exception) {}
-                        showMyVideos()
-                    }
-                    .setNegativeButton("取消", null)
-                    .create()
-                dlg.setOnDismissListener { hideSystemBars() }
-                dlg.show()
-                true
+        }
+        fun askRemove(i: Int) {
+            val dlg = AlertDialog.Builder(this)
+                .setTitle("從清單移除?")
+                .setMessage(items[i].second + "\n(只從清單移除,不會刪除手機裡的檔案)")
+                .setPositiveButton("移除") { _, _ ->
+                    val keep = loadMyVideos().filter { it.first != items[i].first }
+                    saveMyVideos(keep)
+                    try {
+                        contentResolver.releasePersistableUriPermission(
+                            Uri.parse(items[i].first), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } catch (e: Exception) {}
+                    showMyVideos()
+                }
+                .setNegativeButton("取消", null)
+                .create()
+            dlg.setOnDismissListener { hideSystemBars() }
+            dlg.show()
+        }
+        for (i in items.indices) {
+            val (u, name) = items[i]
+            val thumb = android.widget.ImageView(this).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                setBackgroundColor(0xFF04122A.toInt())
+                setImageDrawable(HudIconDrawable("video", dp(36)))
+            }
+            val info = TextView(this).apply {
+                textSize = Hud.SP_SUB
+                setTextColor(Hud.SUB)
+            }
+            val seen = vpos.optJSONArray(u)?.optDouble(0, 0.0) ?: 0.0
+            fun showInfo(meta: VideoMeta?) {
+                val parts = ArrayList<String>()
+                if (meta != null) { parts.add(meta.format); if (meta.durSec > 0) parts.add("長 " + VrMenu.fmt(meta.durSec)) }
+                if (seen > 1) parts.add("看到 " + VrMenu.fmt(seen))
+                info.text = parts.joinToString("・").ifEmpty { "點一下播放" }
+            }
+            showInfo(null)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = HudFrameDrawable(resources.displayMetrics.density, 10f, padH = 12f, padV = 10f)
+                isClickable = true
+                contentDescription = name
+                setOnClickListener { playVideo(Uri.parse(u), name, if (seen > 1) seen else -1.0) }
+                setOnLongClickListener { askRemove(i); true }
+                addView(thumb, LinearLayout.LayoutParams(dp(128), dp(72)))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), 0, dp(8), 0)
+                    addView(TextView(context).apply {
+                        text = name
+                        textSize = Hud.SP_BODY
+                        setTextColor(Hud.TEXT)
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    addView(info)
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(button("移除") { askRemove(i) }.apply { textSize = Hud.SP_SUB })
+            }
+            list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins(0, dp(5), 0, dp(5)) })
+            loadVideoMeta(u) { meta, bmp ->
+                if (bmp != null) thumb.setImageBitmap(bmp)
+                showInfo(meta)
             }
         }
         showOverlay(hudPage().apply {
@@ -715,14 +860,80 @@ class MainActivity : Activity(), SensorEventListener {
             if (items.isEmpty()) addView(TextView(context).apply {
                 text = "還沒有影片\n按右上角「＋ 加入」從手機選擇\n(左右3D、VR180、360 影片進 VR 會自動判斷格式)"
                 setTextColor(Hud.SUB)
-                textSize = 18f
+                textSize = Hud.SP_BODY
                 gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            else addView(listView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            else addView(ScrollView(context).apply { addView(list) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         })
         subScreen = true
         screen = SCREEN_HOME
         updateTopBar()
+    }
+
+    // ---- 我的影片的縮圖與資料(背景讀,縮圖存 filesDir/thumbs,資料存 prefs vmeta)----
+    private class VideoMeta(val format: String, val durSec: Double)
+    private val thumbExec by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+
+    /** 依長寬比猜格式(和進 VR 時的自動判斷一致) */
+    private fun formatName(w: Int, h: Int): String {
+        if (w <= 0 || h <= 0) return "影片"
+        val r = w.toFloat() / h
+        return when {
+            r >= 3.2f -> "左右3D"
+            r in 1.85f..2.15f -> "VR180 / 360"
+            r in 0.9f..1.1f -> "上下3D 360"
+            else -> "一般影片"
+        }
+    }
+
+    private fun loadVideoMeta(u: String, done: (VideoMeta?, android.graphics.Bitmap?) -> Unit) {
+        val key = Integer.toHexString(u.hashCode())
+        val file = java.io.File(java.io.File(filesDir, "thumbs"), "$key.jpg")
+        val cached = try { org.json.JSONObject(prefs.getString("vmeta", "{}") ?: "{}").optJSONArray(u) } catch (e: Exception) { null }
+        thumbExec.execute {
+            var meta: VideoMeta? = null
+            var bmp: android.graphics.Bitmap? = null
+            try {
+                if (cached != null && file.exists()) {
+                    meta = VideoMeta(formatName(cached.optInt(0), cached.optInt(1)), cached.optDouble(2, 0.0))
+                    bmp = android.graphics.BitmapFactory.decodeFile(file.path)
+                } else {
+                    val mr = android.media.MediaMetadataRetriever()
+                    try {
+                        mr.setDataSource(this, Uri.parse(u))
+                        var w = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                        var h = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                        val rot = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                        if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
+                        val dur = (mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+                        meta = VideoMeta(formatName(w, h), dur)
+                        val at = (minOf(dur * 0.1, 10.0) * 1_000_000).toLong()
+                        val frame = mr.getFrameAtTime(at, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        if (frame != null) {
+                            // 3D / VR 影片只取一隻眼(左半或上半),縮圖才不會是兩張並排
+                            val r = frame.width.toFloat() / frame.height
+                            val src = when {
+                                r >= 1.85f -> android.graphics.Bitmap.createBitmap(frame, 0, 0, frame.width / 2, frame.height)
+                                r in 0.9f..1.1f -> android.graphics.Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height / 2)
+                                else -> frame
+                            }
+                            val tw = 320
+                            val th = (tw * src.height / src.width.coerceAtLeast(1)).coerceIn(1, 640)
+                            bmp = android.graphics.Bitmap.createScaledBitmap(src, tw, th, true)
+                            file.parentFile?.mkdirs()
+                            file.outputStream().use { bmp!!.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+                        }
+                        val all = try { org.json.JSONObject(prefs.getString("vmeta", "{}") ?: "{}") } catch (e: Exception) { org.json.JSONObject() }
+                        all.put(u, org.json.JSONArray().put(w).put(h).put(dur))
+                        prefs.edit().putString("vmeta", all.toString()).apply()
+                    } finally { try { mr.release() } catch (e: Exception) {} }
+                }
+            } catch (e: Throwable) {
+                android.util.Log.w("MyVideos", "thumbnail", e)
+            }
+            val m = meta; val b = bmp
+            handler.post { done(m, b) }
+        }
     }
 
     private fun loadMyVideos(): List<Pair<String, String>> = try {
@@ -813,7 +1024,57 @@ class MainActivity : Activity(), SensorEventListener {
         return u.lastPathSegment ?: "影片"
     }
 
-    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+    /**
+     * 提示訊息。手機畫面用 App 自己的大字提示框(停 3.5 秒,點一下關掉;介面健檢 F1:系統的小提示一閃就過、字小);
+     * VR 中照舊用系統提示(VR 裡的重要訊息另外用 showMessage 畫在畫面中央)
+     */
+    private fun toast(msg: String) {
+        if (vrMode) { android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show(); return }
+        bigNotice(msg, "")
+    }
+
+    private var noticeView: View? = null
+    private val hideNotice = Runnable { noticeView?.let { (it.parent as? ViewGroup)?.removeView(it) }; noticeView = null }
+
+    private fun bigNotice(title: String, msg: String, ms: Long = 3500L) {
+        if (vrMode) { android.widget.Toast.makeText(this, if (msg.isEmpty()) title else "$title\n$msg", android.widget.Toast.LENGTH_LONG).show(); return }
+        handler.removeCallbacks(hideNotice)
+        hideNotice.run()
+        val root = window.decorView as? FrameLayout ?: return
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = HudFrameDrawable(resources.displayMetrics.density, 12f, padH = 24f, padV = 18f)
+            elevation = dp(8).toFloat()
+            addView(TextView(context).apply {
+                text = title
+                textSize = Hud.SP_TITLE
+                setTextColor(Hud.TEXT)
+                gravity = Gravity.CENTER
+                setShadowLayer(dp(6).toFloat(), 0f, 0f, Hud.LINE)
+            })
+            if (msg.isNotEmpty()) addView(TextView(context).apply {
+                text = msg
+                textSize = Hud.SP_SUB
+                setTextColor(Hud.SUB)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, 0)
+            })
+            setOnClickListener { handler.removeCallbacks(hideNotice); hideNotice.run() }
+        }
+        // 底色:卡片框是透明的,墊一層深藍才看得清楚
+        val holder = FrameLayout(this).apply {
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xF0061027.toInt()); cornerRadius = dp(12).toFloat()
+            }
+            addView(card)
+        }
+        root.addView(holder, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { setMargins(dp(24), 0, dp(24), dp(48)) })
+        noticeView = holder
+        handler.postDelayed(hideNotice, ms)
+    }
 
     // ---------------- 切換功能 ----------------
 
@@ -866,14 +1127,15 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
 
-    private fun playVideo(uri: Uri, name: String) {
+    private fun playVideo(uri: Uri, name: String, resumeAt: Double = -1.0) {
+        curLocal = uri.toString() to name
         screen = SCREEN_VIDEO
         subScreen = false
         showOverlay(null)
         titleLabel.text = name
         menu.buttons = VrMenu.VIDEO_BUTTONS
         applySettings()
-        loadInWeb(videoServer.playerUrl(uri, name))
+        loadInWeb(videoServer.playerUrl(uri, name), resumeAt)
         updateTopBar()
     }
 
@@ -1169,9 +1431,9 @@ class MainActivity : Activity(), SensorEventListener {
         openUrl(url)
     }
 
-    private fun openUrl(url: String) {
+    private fun openUrl(url: String, resumeAt: Double = -1.0) {
         urlInput.setText(if (url == WEB_START) "" else url)
-        loadInWeb(url)
+        loadInWeb(url, resumeAt)
         hideKeyboard()
         // 前往新網址後先收起網址列,在網頁最上面再往下拉才出現(起始頁不收)
         barShown = url == WEB_START
@@ -1180,9 +1442,11 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     /** 在網頁元件載入網址(還沒建立時等建立後再載入) */
-    private fun loadInWeb(url: String) {
+    private fun loadInWeb(url: String, resumeAt: Double = -1.0) {
         val p = presentation
-        if (p == null) pendingUrl = url else p.loadUrl(url)
+        if (p == null) pendingUrl = url
+        else if (resumeAt > 1) p.loadUrl(url, resumeAt, true)   // 繼續觀看:載入後跳到原本的秒數
+        else p.loadUrl(url)
     }
 
     /** 網址列:網頁瀏覽時依捲動顯示;空中遊覽、我的影片只留返回 / 首頁 / VR;首頁與 VR 時隱藏 */
@@ -1731,7 +1995,12 @@ class MainActivity : Activity(), SensorEventListener {
         val p = presentation ?: return
         val url = p.currentUrl ?: return
         if (url == "about:blank") return
-        p.videoStatus { st -> if (st != null && st.current > 1) { lastPosUrl = url; lastPos = st.current } }
+        p.videoStatus { st ->
+            if (st != null && st.current > 1) {
+                lastPosUrl = url; lastPos = st.current
+                if (screen == SCREEN_WEB || screen == SCREEN_VIDEO) saveContinue(st.current, st.duration)
+            }
+        }
     }
 
     private fun onWebCrashed(url: String?, crashed: Boolean) {
@@ -3117,8 +3386,11 @@ class MainActivity : Activity(), SensorEventListener {
             // 設定:切換到設定頁(只列出目前模式用得到的項目)
             VrMenu.BTN_SETTINGS -> {
                 refreshSettingRows()
+                menu.setPage = 0
                 menu.settingsPage = true
             }
+            // 設定頁項目多時分頁(固定兩欄,字才能放大):下一頁,最後一頁回第一頁
+            VrMenu.BTN_SET_PAGE -> menu.setPage = (menu.setPage + 1) % menu.setPages()
             else -> when {
                 target >= VrMenu.SET_MINUS -> {
                     adjustSetting(VrMenu.setIndex(target), if (VrMenu.isSetMinus(target)) -1 else 1)
@@ -3661,8 +3933,9 @@ class MainActivity : Activity(), SensorEventListener {
         // 偽 3D / 近景保護開著時,資訊列顯示目前實際的強度(畫面看不出前後時會自動減弱)
         menu.extraInfo = when {
             renderer.pseudo3d > 0f -> "偽3D ${(renderer.pseudoLevel * 100).roundToInt()}%"
-            renderer.nearGuard > 0f && renderer.boostGate ->
-                renderer.nearPullDeg.let { if (it >= 0.5f) "近景保護 拉回%.0f度".format(it) else "近景保護 待命" }
+            // 近景保護只在真的有作用時顯示(資訊列不要塞太多,介面健檢 A3)
+            renderer.nearGuard > 0f && renderer.boostGate && renderer.nearPullDeg >= 0.5f ->
+                "近景保護 拉回%.0f度".format(renderer.nearPullDeg)
             else -> ""
         }
         presentation?.videoStatus { st ->
@@ -3691,6 +3964,8 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         appVisible = true
+        try { (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).registerInputDeviceListener(inputListener, handler) } catch (e: Exception) {}
+        updateRemoteLabel()
         pendingRecover?.let { (url, pos) ->
             pendingRecover = null
             recreateWeb(url, pos)
@@ -3717,6 +3992,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         appVisible = false
+        try { (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(inputListener) } catch (e: Exception) {}
         if (renderer.showCompanion) companion.stop()
         stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()

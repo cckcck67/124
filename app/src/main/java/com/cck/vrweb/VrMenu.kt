@@ -81,9 +81,11 @@ class VrMenu {
         const val BTN_FAV_RETURN = 31    // 我的最愛:回到工具列
         const val FAV = 400              // 我的最愛第 i 個(這一組內)= FAV + i
         const val FAV_PER_PAGE = 10      // 一組 10 個 + 「更多」+「返回」= 3 排 × 4 格
+        const val BTN_SET_PAGE = 32      // VR 設定頁:下一頁(項目超過 8 個時,固定兩欄、分頁)
+        // 「飛快－ / 飛快＋ / 飛低 / 飛高」字太像(介面健檢 A4)→ 改成「飛慢 / 飛快 / 飛低 / 飛高」,圖示也不同
         private val LABELS = arrayOf("坐姿", "音量－", "音量＋", "快進10秒", "模式", "置中", "設定",
-            "暫停", "重飛", "換角度", "降落", "飛快－", "飛快＋", "飛低", "飛高",
-            "前進", "迴轉", "自動走", "走快－", "走快＋", "回降落點",
+            "暫停", "重飛", "換角度", "降落", "飛慢", "飛快", "飛低", "飛高",
+            "前進", "迴轉", "自動走", "走慢", "走快", "回降落點",
             "", "", "", "網頁")
 
         /** 影片(網頁、我的影片)用的按鈕 */
@@ -105,9 +107,12 @@ class VrMenu {
         // 「模式」選單裡的排列順序(電影院排在 2D 後面)
         val MODE_ORDER = intArrayOf(0, 5, 1, 2, 6, 3, 4)
 
-        // 設定頁:兩欄(項目多時三欄),每格 = 名稱與數值、−、+
+        // 設定頁:固定兩欄 × 4 排(字才能放大,介面健檢 A1),超過 8 項就分頁:每頁 7 項 + 「下一頁」
         private const val SET_TOP = 80f
         private const val SET_ROW_H = 86f
+        private const val SET_COLS = 2
+        private const val SET_SLOTS = 8
+        private const val SET_PER_PAGE = 7
 
         fun isSetMinus(t: Int) = t >= SET_MINUS && (t - SET_MINUS) % 2 == 0
         fun setIndex(t: Int) = (t - SET_MINUS) / 2
@@ -140,7 +145,7 @@ class VrMenu {
     var settingsPage = false
     var buttons = VIDEO_BUTTONS     // 目前顯示的按鈕(依功能切換)
     var infoText: String? = null    // 資訊列文字;null = 顯示影片時間
-    var extraInfo = ""              // 影片時接在資訊列後面(偽 3D / 立體加強目前的強度)
+    var extraInfo = ""              // 影片時放在資訊列右段(偽 3D / 近景保護目前的強度)
     var flyPaused = false
     var flyLanded = false
     var walking = false        // 街景自動散步中
@@ -153,6 +158,7 @@ class VrMenu {
     val knockPage get() = endPage || webBar || favPage
     fun favCount() = (favNames.size - favStart).coerceIn(0, FAV_PER_PAGE)
     var settingRows: List<Pair<String, String>> = emptyList()   // 設定頁每項的 (名稱, 數值)
+    var setPage = 0            // 設定頁目前在第幾頁(打開設定頁時歸 0)
 
     private val hp = HudPainter()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -163,20 +169,25 @@ class VrMenu {
     fun optionNames(): Array<String> = Array(MODE_ORDER.size) { MODE_NAMES[MODE_ORDER[it]] }
     private fun selectedOption() = MODE_ORDER.indexOf(mode)
 
-    // ---- 設定頁格子位置(坐姿版面座標) ----
+    // ---- 設定頁格子位置(坐姿版面座標;slot = 這一頁的第幾格) ----
     private fun cellCount() = settingRows.size   // 不設「返回」:抬頭收起面板就離開設定頁
-    private fun cols() = if (cellCount() > 8) 3 else 2  // 超過 4 排就改三欄,才放得進面板
-    private fun cellLeft(i: Int) = ROW_L + (i % cols()) * cellW()
-    private fun cellTop(i: Int) = SET_TOP + (i / cols()) * SET_ROW_H
-    private fun cellW() = (ROW_R - ROW_L) / cols()
+    fun setPages() = if (cellCount() <= SET_SLOTS) 1 else (cellCount() + SET_PER_PAGE - 1) / SET_PER_PAGE
+    private fun pageStart() = if (setPages() == 1) 0 else setPage.coerceIn(0, setPages() - 1) * SET_PER_PAGE
+    private fun pageCount() = if (setPages() == 1) cellCount() else minOf(SET_PER_PAGE, cellCount() - pageStart())
+    private fun cellLeft(slot: Int) = ROW_L + (slot % SET_COLS) * cellW()
+    private fun cellTop(slot: Int) = SET_TOP + (slot / SET_COLS) * SET_ROW_H
+    private fun cellW() = (ROW_R - ROW_L) / SET_COLS
 
     private fun hitSettings(px: Float, py: Float): Int {
         if (py < SET_TOP) return NONE
         val row = ((py - SET_TOP) / SET_ROW_H).toInt()
-        val col = ((px - ROW_L) / cellW()).toInt().coerceIn(0, cols() - 1)
-        val i = row * cols() + col
-        if (i >= cellCount()) return NONE
-        val x = px - cellLeft(i)
+        val col = ((px - ROW_L) / cellW()).toInt().coerceIn(0, SET_COLS - 1)
+        val slot = row * SET_COLS + col
+        if (slot !in 0 until SET_SLOTS) return NONE
+        if (setPages() > 1 && slot == SET_SLOTS - 1) return BTN_SET_PAGE
+        if (slot >= pageCount()) return NONE
+        val i = pageStart() + slot
+        val x = px - cellLeft(slot)
         val w = cellW()
         return when {
             x > w * 0.79f -> SET_MINUS + 2 * i + 1   // +
@@ -279,7 +290,7 @@ class VrMenu {
      */
     private fun drawButton(
         c: Canvas, l: Float, t: Float, r: Float, b: Float, hot: Boolean, dw: Float, label: String,
-        icon: String? = null, faded: Boolean = false, textSize: Float = 34f
+        icon: String? = null, faded: Boolean = false, textSize: Float = Hud.VR_TEXT
     ) {
         val h = b - t
         val cut = minOf(16f, h * 0.18f)
@@ -369,29 +380,42 @@ class VrMenu {
                 i < favCount() -> (FAV + i) to favNames[favStart + i]
                 else -> continue
             }
-            drawButton(c, l, t, r, b, hover == id, 0f, label, textSize = 32f)
+            drawButton(c, l, t, r, b, hover == id, 0f, label, textSize = Hud.VR_INFO)
         }
         if (favNames.isEmpty()) hp.glowText(c, "還沒有書籤(離開 VR 後,在網址列的書籤加入)", W / 2f, H / 2f, 36f, maxW = W - 100f)
     }
 
     private fun drawSettings(c: Canvas) {
-        drawTag(c, "CONTROL // SETTINGS")
+        val pages = setPages()
+        drawTag(c, if (pages > 1) "SETTINGS  ${setPage + 1}/$pages" else "CONTROL // SETTINGS")
         val w = cellW()
-        for (i in 0 until cellCount()) {
-            val l = cellLeft(i) + 8
-            val (t, bt) = band(cellTop(i) + 6, cellTop(i) + SET_ROW_H - 6)
+        for (slot in 0 until pageCount()) {
+            val i = pageStart() + slot
+            val l = cellLeft(slot) + 8
+            val (t, bt) = band(cellTop(slot) + 6, cellTop(slot) + SET_ROW_H - 6)
             val (name, value) = settingRows[i]
-            hp.panel(c, l, t, l + w * 0.56f, bt, 12f, 2f)
-            // 名稱和數值分兩行,三欄時也放得下
-            val mid = (t + bt) / 2
-            val tw = w * 0.56f - 16
-            hp.glowText(c, name, l + w * 0.28f, mid - 6, 28f, Hud.TEXT, tw, 0)
-            hp.glowText(c, value, l + w * 0.28f, mid + 28, 28f, Hud.BRIGHT, tw, 0)
+            val pr = l + w * 0.56f
+            hp.panel(c, l, t, pr, bt, 12f, 2f)
+            // 名稱(左)和數值(右,亮色)放同一行,字才能放大(介面健檢 A1)
+            val base = (t + bt) / 2 + Hud.VR_TEXT * 0.36f
+            hp.text.textSize = Hud.VR_TEXT
+            val vw = minOf(hp.text.measureText(value), (pr - l) * 0.5f)
+            hp.glowText(c, value, pr - 14, base, Hud.VR_TEXT, Hud.BRIGHT, (pr - l) * 0.5f, 0, Paint.Align.RIGHT)
+            hp.glowText(c, name, l + 14, base, Hud.VR_TEXT, Hud.TEXT, (pr - l) - vw - 40, 0, Paint.Align.LEFT)
             val minus = SET_MINUS + 2 * i
             drawButton(c, l + w * 0.59f, t, l + w * 0.78f, bt, hover == minus, if (hover == minus) dwell else 0f,
-                "−", textSize = 46f)
+                "−", textSize = 50f)
             drawButton(c, l + w * 0.80f, t, l + w - 14, bt, hover == minus + 1, if (hover == minus + 1) dwell else 0f,
-                "+", textSize = 46f)
+                "+", textSize = 50f)
+        }
+        if (pages > 1) {
+            // 最後一格:下一頁(最後一頁時回到第一頁)
+            val slot = SET_SLOTS - 1
+            val l = cellLeft(slot) + 8
+            val (t, bt) = band(cellTop(slot) + 6, cellTop(slot) + SET_ROW_H - 6)
+            val hot = hover == BTN_SET_PAGE
+            drawButton(c, l, t, l + w - 14, bt, hot, if (hot) dwell else 0f,
+                if (setPage + 1 >= pages) "回第一頁 ◀" else "下一頁 ▶  (${setPage + 1}/$pages)")
         }
     }
 
@@ -432,7 +456,7 @@ class VrMenu {
                 val r = ROW_L + (i + 1) * w - 8
                 val hot = hover == OPTION + i
                 drawButton(c, l, barTop + 8, r, barBottom - 6, hot, if (hot) dwell else 0f, names[i],
-                    modeIcon(MODE_ORDER[i]), textSize = 30f)
+                    modeIcon(MODE_ORDER[i]), textSize = Hud.VR_INFO)
                 if (i == selectedOption()) hp.glow(c, hp.framePath(l, barTop + 8, r, barBottom - 6, 14f, false), Hud.GREEN, 3f)
             }
         } else if (canSeek()) {
@@ -474,23 +498,28 @@ class VrMenu {
             }
             drawButton(c, ROW_L + i * bw + 6, btnTop + 8, ROW_L + (i + 1) * bw - 6, btnBottom - 8,
                 hover == id || popup == id, if (hover == id) dwell else 0f, label, iconFor(id),
-                faded = popup != NONE && popup != id, textSize = 32f)
+                faded = popup != NONE && popup != id)
         }
 
-        // ---- 資訊列(不能點) ----
+        // ---- 資訊列(不能點)----
+        // 介面健檢 A3:不再一行塞全部。左 = 播放時間與狀態(大字),右 = 模式 / 音量 / 偽3D 等(小字)
         val (infoTop, infoBottom) = band(BTN_END, H.toFloat())
-        val info = infoText ?: run {
-            val time = if (canSeek()) "${fmt(current)} / ${fmt(duration)}" else "找不到可控制的影片"
-            val state = if (hasVideo && paused) "    已暫停" else ""
-            "$time$state    音量 $volume    ${MODE_NAMES[mode]}" + (if (extraInfo.isEmpty()) "" else "    $extraInfo")
-        }
         val my = (infoTop + infoBottom) / 2
-        hp.text.textSize = 30f
-        val tw = minOf(hp.text.measureText(info), W - 200f)
-        val bx0 = W / 2f - tw / 2 - 40; val bx1 = W / 2f + tw / 2 + 40
-        val box = hp.slant(bx0, my - 26, bx1, my + 26, 14f)
+        val box = hp.slant(40f, my - 30, W - 40f, my + 30, 14f)
         hp.fillPath(c, box, 0xCC06182F.toInt())
         hp.glow(c, box, 0xFF2A6FB0.toInt(), 2f)
-        hp.glowText(c, info, W / 2f, my + 11, 30f, 0xFFCFEAFF.toInt(), W - 200f, 0)
+        val fixed = infoText
+        if (fixed != null) {
+            // 空中遊覽等:只有一段說明,置中
+            hp.glowText(c, fixed, W / 2f, my + Hud.VR_INFO * 0.36f, Hud.VR_INFO, 0xFFCFEAFF.toInt(), W - 140f, 0)
+            return
+        }
+        val main = (if (canSeek()) "${fmt(current)} / ${fmt(duration)}" else "找不到可控制的影片") +
+            (if (hasVideo && paused) "   已暫停" else "")
+        val side = "${MODE_NAMES[mode]}   音量 $volume" + (if (extraInfo.isEmpty()) "" else "   $extraInfo")
+        hp.text.textSize = Hud.VR_INFO_SMALL
+        val sideW = minOf(hp.text.measureText(side), W * 0.5f)
+        hp.glowText(c, side, W - 80f, my + Hud.VR_INFO_SMALL * 0.36f, Hud.VR_INFO_SMALL, Hud.SUB, W * 0.5f, 0, Paint.Align.RIGHT)
+        hp.glowText(c, main, 80f, my + Hud.VR_INFO * 0.36f, Hud.VR_INFO, 0xFFE6F6FF.toInt(), W - 200f - sideW, 0, Paint.Align.LEFT)
     }
 }

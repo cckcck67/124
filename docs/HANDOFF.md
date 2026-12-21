@@ -182,7 +182,18 @@
   - 2.0.178 使用者試 Matcha:快了但「太人工」→ 自己切回 Gemini 聲音(紀錄:Gemini 想 1~5 秒、Gemini 聲音約 5 秒)。預設仍是離線,使用者的手機已選 Gemini
   - 使用者問能不能用手機上的「Muse AI」App(com.facebook.aura,Meta 2026-09 推出的個人 AI 助理):App 不能被別的 App 呼叫;Meta Model API 的 Muse Spark 要付費(每百萬 token 輸入 1.25 / 輸出 4.25 美元,每句約 0.002 美元)、只開放美國開發者 → 先繼續用 Gemini
 
-**網址列**:收起時右上角有「≡」(`barButton`);叫出後網頁再往下捲 40px 以上才收起
+**介面健檢改版**(2026-12-21,見 [UI_REVIEW.md](UI_REVIEW.md);除了 C1 起始頁大按鈕,其他都做了)
+- 字級統一在 `Hud.SP_TITLE / SP_BODY / SP_SUB`(手機,sp)和 `Hud.VR_TEXT / VR_INFO / VR_INFO_SMALL`(VR 面板點陣圖像素);`Hud.DIM` 改 #8296AC
+- VR 設定頁固定兩欄 × 4 排,超過 8 項分頁(每頁 7 項 + `BTN_SET_PAGE`「下一頁」),`menu.setPage` 打開設定頁時歸 0;設定項目的 id 仍是全域的 `SET_MINUS + 2i`
+- 資訊列左右兩段;`menu.infoText`(空中遊覽)仍置中
+- 繼續觀看:`rememberVideoPos` 每 5 秒 → `saveContinue` 存 prefs `cont`(k web / local、u、n、p 秒數、d 長度),本機影片另存 `vpos`(檔案位置 → [秒數, 長度]);`resumeContinue` → `openUrl(url, 秒數)` / `playVideo(uri, 名稱, 秒數)`(`loadInWeb` 的 resumeAt 用 `WebPresentation.loadUrl(url, t, play)`)。DeoVR 的 App 播放器(APP_ORIGIN)不記
+- 首頁底部遙控器狀態:`remoteConnected()` 掃 `InputDevice`(鍵盤來源 + `isRemoteDevice`),`InputDeviceListener` 在 onResume / onPause 註冊
+- 我的影片:縮圖 `filesDir/thumbs/<hash>.jpg`、資料 prefs `vmeta`(檔案位置 → [寬, 高, 秒]),`MediaMetadataRetriever` 在 `thumbExec` 背景讀;3D / VR 只取左半(或上半)
+- `toast()` 在非 VR 時改成 `bigNotice`(decorView 下方的大字框,3.5 秒);VR 中仍是系統提示
+- 設定列 `child(名稱, 值, 說明)`:仍是 Button(StartupTest 用文字開頭找「▸ VR 與畫面」「VR 檢測」)
+- **待使用者實測**:VR 面板字大小 / 設定分頁好不好用、我的影片縮圖速度、繼續觀看是否接得上秒數(網站播放器不一定接受跳轉)
+
+**網址列**:收起時右上角有三條線圖示(`barButton`,原本是文字「≡」);叫出後網頁再往下捲 40px 以上才收起
 
 **VR 中的亮度**(`applyVrBrightness`,2.0.190;使用者:長時間高亮度傷眼):設定「螢幕亮度 → VR 中的亮度」滑桿(拖動時即時預覽),prefs `vrBright` -1 = 跟手機設定(預設)/ 1~100%;`setVr` 時用 `window.attributes.screenBrightness` 套用,離開 VR 恢復(不改系統設定)。使用者的手機:自動亮度關、手動亮度滑桿約 18%
 
@@ -224,7 +235,7 @@
 - 長輩試戴:空中遊覽、街景散步、YouTube 360 旅遊影片,收集反應
 - 語音指令(固定指令:前進、停、迴轉、起飛、降落):要麥克風權限、耗電;建議「拍盒子後開始聽一句」,尚未做
 - 電影院的「鏡面補邊」:使用者說再看看,尚未決定
-- 首頁「編輯旅程」(自己拍的旅行影片 + 註解):只留位置,尚未做
+- 首頁「編輯旅程」(自己拍的旅行影片 + 註解):尚未做;首頁那一格 2026-12-21 改成「繼續觀看」(介面健檢 B1),要做時再找位置
 - 小慧:如果使用者覺得設定頁調位置不方便,可做「戴著盒子拍盒子調大小」;語音結尾雜音偶爾還有(已切尾端底噪)
 - 上架 Google Play 前必須處理的事:見 [VERSIONS.md](VERSIONS.md) 最後一段
 

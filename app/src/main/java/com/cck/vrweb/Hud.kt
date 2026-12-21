@@ -28,8 +28,18 @@ object Hud {
     const val TEXT = 0xFFEEFAFF.toInt()        // 主要文字
     const val SUB = 0xFF6FB2E6.toInt()         // 說明文字
     const val TAG = 0xFF4FA9E6.toInt()         // 英文小標
-    const val DIM = 0xFF5A6F86.toInt()         // 暫停作用的按鈕文字
+    const val DIM = 0xFF8296AC.toInt()         // 暫停作用的按鈕文字(對深藍底對比 4.5 以上;2026-12 介面健檢 A2)
     const val GREEN = 0xFF4CFF9A.toInt()
+
+    // ---- 字級(2026-12 介面健檢 F2:統一在這裡改) ----
+    // 手機畫面(sp):長輩用,說明文字也至少 16
+    const val SP_TITLE = 22f      // 頁面標題、大列表的名稱
+    const val SP_BODY = 19f       // 設定列名稱、清單項目
+    const val SP_SUB = 16f        // 說明、目前的值、卡片副標
+    // VR 面板(面板點陣圖 1280×432 的像素;面板約佔單眼畫面 60% 寬,38 ≈ 透過鏡片 1.6~1.7 度)
+    const val VR_TEXT = 38f       // 按鈕字、設定名稱 / 數值
+    const val VR_INFO = 36f       // 資訊列主要文字
+    const val VR_INFO_SMALL = 30f // 資訊列次要文字(模式、音量)
 
     fun withAlpha(color: Int, a: Int) = (color and 0x00FFFFFF) or (a.coerceIn(0, 255) shl 24)
 
@@ -190,6 +200,11 @@ object Hud {
                 p.moveTo(30f, 8f); p.lineTo(10f, 8f); p.lineTo(10f, 56f); p.lineTo(30f, 56f)
                 p.moveTo(24f, 32f); p.lineTo(56f, 32f)
                 p.moveTo(46f, 22f); p.lineTo(56f, 32f); p.lineTo(46f, 42f)
+            }
+            "menu" -> {   // 三條橫線(叫出網址列)
+                p.moveTo(12f, 18f); p.lineTo(52f, 18f)
+                p.moveTo(12f, 32f); p.lineTo(52f, 32f)
+                p.moveTo(12f, 46f); p.lineTo(52f, 46f)
             }
             "star" -> {
                 for (i in 0 until 10) {
@@ -542,7 +557,7 @@ class HudTile(
         if (w <= 0 || h <= 0) return
         val cut = minOf(18 * d, h * 0.15f)
         hp.panel(c, l, t, r, b, cut, 2f * d, hot = isPressed, notch = true, faded = !active)
-        hp.tag(c, tagText, r - 14 * d, t + cut * 0.4f + 16 * d, 11 * sp)
+        if (tagText.isNotEmpty()) hp.tag(c, tagText, r - 14 * d, t + cut * 0.4f + 16 * d, 11 * sp)
         hp.ticks(c, l + 22 * d, r - 22 * d, b - 13 * d, 5 * d, 9 * d)
 
         val wide = w > h * 1.25f
@@ -555,7 +570,7 @@ class HudTile(
             val tx = cx + rad + 18 * d
             val maxW = r - tx - 12 * d
             hp.glowText(c, title, tx, cy + 2 * d, minOf(30 * sp, h * 0.24f), maxW = maxW, align = Paint.Align.LEFT)
-            hp.glowText(c, sub, tx, cy + 2 * d + minOf(24 * sp, h * 0.2f), minOf(15 * sp, h * 0.11f),
+            hp.glowText(c, sub, tx, cy + 2 * d + minOf(28 * sp, h * 0.22f), minOf(Hud.SP_SUB * sp, h * 0.13f),
                 color = Hud.SUB, maxW = maxW, glowColor = 0, align = Paint.Align.LEFT)
         } else {
             val rad = minOf(w * 0.22f, h * 0.2f)
@@ -566,7 +581,7 @@ class HudTile(
             val ts = minOf(28 * sp, w * 0.16f)
             val ty = cy + rad + 14 * d + ts
             hp.glowText(c, title, cx, ty, ts, maxW = w - 20 * d)
-            hp.glowText(c, sub, cx, ty + 22 * sp, 13 * sp, color = Hud.SUB, maxW = w - 20 * d, glowColor = 0)
+            hp.glowText(c, sub, cx, ty + 26 * sp, Hud.SP_SUB * sp, color = Hud.SUB, maxW = w - 20 * d, glowColor = 0)
         }
     }
 }
