@@ -408,6 +408,17 @@ class VrRenderer(
      */
     @Volatile var stereoBoost = 0f
     @Volatile var boostGate = false
+    /**
+     * 近景保護(VR180 / 魚眼):人物貼近鏡頭、兩眼視差超過舒適範圍時,超過的部分拉回幾成(0 = 關);
+     * nearComfortDeg = 舒適範圍(度,比最遠的景物近多少以內不動)。和立體加強共用兩眼比對
+     */
+    @Volatile var nearGuard = 0f
+    @Volatile var nearComfortDeg = 3f
+    /** 近景保護目前最多拉回幾度(顯示用;0 = 沒有太近的東西) */
+    @Volatile var nearPullDeg = 0f
+        private set
+    private var sbComfort = 0f      // 舒適範圍換成單眼寬度比例(依影片視角)
+    private var sbDegPerEye = 180f
     /** 立體加強目前比對得到的區塊比例(0~1,顯示用) */
     val boostLevel get() = if (sbLive) boost.level else 0f
     private val boost = StereoBoost()
@@ -894,8 +905,12 @@ class VrRenderer(
             pseudo.reset()
         }
         val p3Shift = if (p3) pseudo3d * pseudo.strength else 0f
-        val sb = stereoBoost > 0f && boostGate && !calib && isHalfSphere(m)
+        val sb = (stereoBoost > 0f || nearGuard > 0f) && boostGate && !calib && isHalfSphere(m)
         if (sb) {
+            // 單眼畫面寬 = 影片視角(VR180 = 180 度,魚眼不知道時 190 度)
+            val eyeDeg = if (viewAngle > 0f) viewAngle.coerceIn(90f, 270f) else if (m == MODE_FISHEYE) 190f else 180f
+            val cf = nearComfortDeg / eyeDeg
+            if (cf != sbComfort || eyeDeg != sbDegPerEye) { sbComfort = cf; sbDegPerEye = eyeDeg; sbDirty = true }
             val now = SystemClock.uptimeMillis()
             if (!sbLive) { sbLive = true; sbAt = 0L }
             if (now - sbAt > 250 && !sbBusy.get()) {
@@ -909,8 +924,8 @@ class VrRenderer(
             boost.reset()
             uploadBoost()
         }
-        // 地圖存的是 0.5 + 視差 × 5(視差 = 單眼寬度比例);左眼往右、右眼往左各移一半的加大量
-        val sbShift = if (sb) -0.5f * stereoBoost / 5f else 0f
+        // 地圖存的是 0.5 + 額外視差 × 10(單眼寬度比例,StereoBoost.extra);左眼往右、右眼往左各移一半
+        val sbShift = if (sb) -0.05f else 0f
         GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
         for (eye in 0..1) {
             val r = fitRect(eyeW.toFloat(), viewH.toFloat())
@@ -1201,10 +1216,18 @@ class VrRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
 
-    /** 立體加強的地圖上傳成 20×20 灰階材質(0.5 + 視差 × 5) */
+    /** 立體加強 / 近景保護的地圖上傳成 20×20 灰階材質(0.5 + 額外視差 × 10) */
     private fun uploadBoost() {
         sbBytes.position(0)
-        for (v in boost.grid) sbBytes.put(((0.5f + v * 5f) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte())
+        val a = if (sbLive) stereoBoost else 0f
+        val g = if (sbLive) nearGuard else 0f
+        var pull = 0f
+        for (v in boost.grid) {
+            val e = StereoBoost.extra(v, a, g, sbComfort)
+            if (g > 0f) pull = maxOf(pull, g * -(v + sbComfort).coerceAtMost(0f))
+            sbBytes.put(((0.5f + e * 10f) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte())
+        }
+        nearPullDeg = pull * sbDegPerEye
         sbBytes.position(0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + P3_UNIT)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sbMapTex)
@@ -1237,7 +1260,7 @@ class VrRenderer(
                 GLES20.GL_TEXTURE_2D, sbTex, 0)
             val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            if (!ok) { stereoBoost = 0f; return }
+            if (!ok) { stereoBoost = 0f; nearGuard = 0f; return }
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sbFbo)
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)

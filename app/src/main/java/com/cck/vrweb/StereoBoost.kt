@@ -4,8 +4,9 @@ import java.nio.ByteBuffer
 import kotlin.math.abs
 
 /**
- * VR180 立體加強:比對左右兩眼縮小的畫面,算出每一大塊的真實視差(前後),
- * 再把「比最遠的景物近多少」放大,讓近的東西更往前浮出來。
+ * VR180 立體加強 / 近景保護:比對左右兩眼縮小的畫面,算出每一大塊的真實視差(前後),
+ * 立體加強把「比最遠的景物近多少」放大,讓近的東西更往前浮出來;
+ * 近景保護把貼得太近(超過舒適範圍)的部分往後拉回,人物貼近鏡頭時比較不會雙影。
  *
  * [update] 給一張 2S×S 的 RGBA(左半 = 左眼、右半 = 右眼,GL 讀回、第一列在最下面)。
  * 結果 [grid](GN×GN,第 0 列 = 畫面最下面):每格「比最遠的景物近多少」的視差(佔單眼寬度,≤ 0,近 = 負),
@@ -16,7 +17,19 @@ class StereoBoost {
     companion object {
         const val GN = 20                 // 每隻眼 20×20 格
         private const val BLEND = 0.35f
-        private const val MAX_REL = 0.05f // 最多採用單眼寬度 5% 的視差差距
+        private const val MAX_REL = 0.1f  // 最多採用單眼寬度 10% 的視差差距(= 搜尋範圍;近景保護要看得到很近的東西)
+        private const val BOOST_REL = 0.05f   // 立體加強只放大到 5%(再近的不再加大)
+
+        /**
+         * 一格要「額外」加多少視差(佔單眼寬度;負 = 更近、正 = 往後推)。
+         * v = 這格比最遠的景物近多少(≤ 0);boost = 立體加強(0.5 = 前後差距 1.5 倍);
+         * guard = 近景保護(超過舒適範圍的部分拉回幾成);comfort = 舒適範圍(佔單眼寬度,> 0)
+         */
+        fun extra(v: Float, boost: Float, guard: Float, comfort: Float): Float {
+            val b = boost * v.coerceAtLeast(-BOOST_REL)
+            val over = (v + comfort).coerceAtMost(0f)      // 比舒適範圍還近的部分(≤ 0)
+            return b - guard * over
+        }
     }
 
     val grid = FloatArray(GN * GN)

@@ -67,6 +67,14 @@
 - 面板資訊列 `menu.extraInfo` 顯示「偽3D xx%」/「立體加強 xx%」(`pseudoLevel` / `boostLevel`)
 - 畫質加強「強」= uEnh 0.22 + 清晰感 uClar 0.3(和 2.5 像素外四點平均比,每點最多 ±0.04,亮 / 暗處少做);偽 3D「強」0.016、`SLOPE` 0.4
 
+**近景保護**(VR180 / 魚眼,2026-12-21;使用者:VR180 / 魚眼有些影片稍微雙影、人物貼很近時雙影,立體加強沒開;選方案 B)
+- `renderer.nearGuard`(VR 設定「近景保護」關 / 中 0.5 / 強 0.75,**預設中**;pref `m{模式}_nguard`,在 `halfSphereSettings`)、`nearComfortDeg`(中 3 度 / 強 2 度)
+- 和立體加強共用 `StereoBoost` 的兩眼比對(只要兩者之一開著就跑,`boostGate`)。`MAX_REL` 改 0.1(= 搜尋範圍 ±10%,才量得到很近的東西),立體加強自己只放大到 5%(`BOOST_REL`)
+- 每格額外視差 `StereoBoost.extra(v, boost, guard, comfort)` = boost × max(v, −5%) − guard × min(0, v + comfort);comfort = 舒適度數 ÷ 單眼視角(VR180 180、魚眼 190 / 網站視角)。地圖改存 0.5 + 額外視差 × 10,`sbShift` 固定 −0.05(左眼 +E/2、右眼 −E/2,和原本立體加強同一個方向公式)
+- 面板資訊列:「近景保護 拉回 x度」(`nearPullDeg` ≥ 0.5)或「近景保護 待命」
+- 沒有做:整體往後推(遠景會超過無限遠、眼睛要往外分開,較不舒服)。測試 `StereoBoostTest.nearGuardPullsBack`
+- **待使用者實測**:近拍人物雙影有沒有改善、人物邊緣有沒有扭曲 / 背景被拖動、頭暈;資訊列的度數。改善不夠 → 調強或降低舒適度數;扭曲明顯 → 降低拉回比例
+
 **畫質加強**(VrRenderer FS_180,2.0.192)
 - 只在球面模式(VR180 / 魚眼 / 360):`renderer.enhance`(VR 設定「畫質加強」關 / 淡 0.09 / 中 0.16;pref `m{模式}_enh`;在 `sphereSettings`)
 - 著色器 `look()`:uEnh > 0 時用 `enhance()` = Catmull-Rom 五次取樣放大 + 依上下左右亮度梯度沿邊緣方向取兩點混 30%(抹鋸齒)+ CAS 式自適應銳利化(只算亮度,避免彩色鑲邊)。約 11 次取樣 / 像素;`tap()` 限制在這隻眼的來源範圍內;`uTexel` = 1/srcW、1/srcH

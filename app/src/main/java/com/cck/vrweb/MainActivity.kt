@@ -1031,9 +1031,17 @@ class MainActivity : Activity(), SensorEventListener {
         },
     ) }
 
-    // VR180 / 魚眼多一項「立體加強」(關 / 中):比對兩眼的真實前後,把前後差距放大 1.5 倍
+    // VR180 / 魚眼多兩項:
+    // 「立體加強」(關 / 中):比對兩眼的真實前後,把前後差距放大 1.5 倍
+    // 「近景保護」(關 / 中 / 強,預設中):人物貼近鏡頭時,比 3 度(強 2 度)還近的部分拉回一半(強 75%),減少雙影
     private val halfSphereSettings by lazy { sphereSettings + Setting("sboost", "立體加強", 1f, 0f, 1f, "%.0f", { 0f },
-        { v -> if (v.roundToInt() == 1) "中" else "關" }) { renderer.stereoBoost = if (it.roundToInt() == 1) 0.5f else 0f } }
+        { v -> if (v.roundToInt() == 1) "中" else "關" }) { renderer.stereoBoost = if (it.roundToInt() == 1) 0.5f else 0f } +
+        Setting("nguard", "近景保護", 1f, 0f, 2f, "%.0f", { 1f },
+            { v -> when (v.roundToInt()) { 1 -> "中"; 2 -> "強"; else -> "關" } }) {
+            val v = it.roundToInt()
+            renderer.nearGuard = when (v) { 1 -> 0.5f; 2 -> 0.75f; else -> 0f }
+            renderer.nearComfortDeg = if (v == 2) 2f else 3f
+        } }
 
     // 播放速度(所有模式共用,不存)
     private val speeds = floatArrayOf(0.5f, 1f, 1.5f)
@@ -1095,7 +1103,8 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.pseudo3d = 0f   // 只有平面 2D / 電影院的設定裡有偽 3D
         renderer.enhance = 0f    // 只有球面模式(VR180 / 魚眼 / 360)有畫質加強
         renderer.clarity = 0f
-        renderer.stereoBoost = 0f   // 只有 VR180 / 魚眼有立體加強
+        renderer.stereoBoost = 0f   // 只有 VR180 / 魚眼有立體加強、近景保護
+        renderer.nearGuard = 0f
         for (st in currentSettings()) st.apply(settingValue(st))
         redraw()
     }
@@ -3568,8 +3577,12 @@ class MainActivity : Activity(), SensorEventListener {
         // 偽 3D / 立體加強開著時,資訊列顯示目前實際的強度(畫面看不出前後時會自動減弱)
         menu.extraInfo = when {
             renderer.pseudo3d > 0f -> "偽3D ${(renderer.pseudoLevel * 100).roundToInt()}%"
-            renderer.stereoBoost > 0f -> "立體加強 ${(renderer.boostLevel * 100).roundToInt()}%"
-            else -> ""
+            else -> listOfNotNull(
+                if (renderer.stereoBoost > 0f) "立體加強 ${(renderer.boostLevel * 100).roundToInt()}%" else null,
+                if (renderer.nearGuard > 0f && renderer.boostGate)
+                    renderer.nearPullDeg.let { if (it >= 0.5f) "近景保護 拉回%.0f度".format(it) else "近景保護 待命" }
+                else null,
+            ).joinToString("  ")
         }
         presentation?.videoStatus { st ->
             menu.hasVideo = st != null
