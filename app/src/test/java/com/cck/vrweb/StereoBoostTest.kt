@@ -61,13 +61,11 @@ class StereoBoostTest {
         val center = sb.grid[(n / 2) * n + n / 2]
         assertTrue("center $center", center < -0.035f)   // 以前最多只記到 −5%
         val comfort = 3f / 180f
-        val e = StereoBoost.extra(center, 0f, 0.5f, comfort)
+        val e = StereoBoost.extra(center, 0.5f, comfort)
         assertEquals((-(center + comfort)) * 0.5f, e, 1e-6f)
         assertTrue("pull $e", e > 0.008f)
         // 背景(最遠)和舒適範圍內的不動
-        assertEquals(0f, StereoBoost.extra(0f, 0f, 0.5f, comfort), 1e-6f)
-        assertEquals(0f, StereoBoost.extra(-0.01f, 0f, 0.5f, comfort), 1e-6f)
-        // 立體加強仍只放大到 5%
-        assertEquals(-0.025f, StereoBoost.extra(-0.08f, 0.5f, 0f, comfort), 1e-6f)
+        assertEquals(0f, StereoBoost.extra(0f, 0.5f, comfort), 1e-6f)
+        assertEquals(0f, StereoBoost.extra(-0.01f, 0.5f, comfort), 1e-6f)
     }
 }

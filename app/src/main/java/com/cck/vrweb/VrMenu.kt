@@ -203,9 +203,10 @@ class VrMenu {
             val i = ((px - ROW_L) / ((ROW_R - ROW_L) / BAR_IDS.size)).toInt()
             return if (i in BAR_IDS.indices) BAR_IDS[i] else NONE
         }
-        if (favPage) {  // 我的最愛:3 排 × 4 格
+        if (favPage) {  // 我的最愛:3 排 × 4 格(畫的時候沒有依躺姿上下翻,判斷也用畫面上的位置)
             val col = ((px - ROW_L) / ((ROW_R - ROW_L) / 4f)).toInt().coerceIn(0, 3)
-            val row = ((py - 20f) / ((H - 40f) / 3f)).toInt()
+            val rawY = (cy - Y0) / (Y1 - Y0) * H
+            val row = ((rawY - 20f) / ((H - 40f) / 3f)).toInt()
             if (row !in 0..2) return NONE
             val i = row * 4 + col
             return when {

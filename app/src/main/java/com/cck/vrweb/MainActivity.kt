@@ -81,6 +81,8 @@ class MainActivity : Activity(), SensorEventListener {
         const val WEB_YAW_RANGE = 0.9f     // VR 網頁紅點:左右轉頭約 ±26 度走完整個寬
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
         const val WEB_BAR_HOLD_MS = 1500L  // VR 網頁:網頁在最上面時紅點停在上緣多久叫出工具列
+        const val WEB_ZOOM_EDGE = 0.03f    //             左右邊緣拍兩下縮放:紅點要貼到最邊(頭轉過頭紅點停在 0.02 / 0.98)
+        const val WEB_ZOOM_MAX_Y = 0.8f    //             最下面 20% 不縮放(全螢幕等按鈕在右下角)
         const val WEB_EDGE = 0.05f         //             紅點貼到最邊緣這一小段才捲動 / 縮放
         val KNOCK_LEVELS = floatArrayOf(2.5f, 4f, 6f)        // 拍盒子靈敏度:高 / 中 / 低(加速度門檻 m/s²)
         val KNOCK_NAMES = arrayOf("高(輕拍就有反應)", "中", "低(要拍用力一點)")
@@ -1031,11 +1033,10 @@ class MainActivity : Activity(), SensorEventListener {
         },
     ) }
 
-    // VR180 / 魚眼多兩項:
-    // 「立體加強」(關 / 中):比對兩眼的真實前後,把前後差距放大 1.5 倍
-    // 「近景保護」(關 / 中 / 強,預設中):人物貼近鏡頭時,比 3 度(強 2 度)還近的部分拉回一半(強 75%),減少雙影
-    private val halfSphereSettings by lazy { sphereSettings + Setting("sboost", "立體加強", 1f, 0f, 1f, "%.0f", { 0f },
-        { v -> if (v.roundToInt() == 1) "中" else "關" }) { renderer.stereoBoost = if (it.roundToInt() == 1) 0.5f else 0f } +
+    // VR180 / 魚眼多一項「近景保護」(關 / 中 / 強,預設中):人物貼近鏡頭時,
+    // 比 3 度(強 2 度)還近的部分拉回一半(強 75%),減少雙影。
+    // (「立體加強」2.0.195 加、2.0.198 使用者要求刪除:轉頭回來畫面會跑偏)
+    private val halfSphereSettings by lazy { sphereSettings +
         Setting("nguard", "近景保護", 1f, 0f, 2f, "%.0f", { 1f },
             { v -> when (v.roundToInt()) { 1 -> "中"; 2 -> "強"; else -> "關" } }) {
             val v = it.roundToInt()
@@ -1103,8 +1104,7 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.pseudo3d = 0f   // 只有平面 2D / 電影院的設定裡有偽 3D
         renderer.enhance = 0f    // 只有球面模式(VR180 / 魚眼 / 360)有畫質加強
         renderer.clarity = 0f
-        renderer.stereoBoost = 0f   // 只有 VR180 / 魚眼有立體加強、近景保護
-        renderer.nearGuard = 0f
+        renderer.nearGuard = 0f     // 只有 VR180 / 魚眼有近景保護
         for (st in currentSettings()) st.apply(settingValue(st))
         redraw()
     }
@@ -2881,8 +2881,9 @@ class MainActivity : Activity(), SensorEventListener {
             // 拍盒子兩下大約花 0.3~0.6 秒,手機會跟著晃:用第一下之前的紅點位置
             val pos = cursorBefore(SystemClock.uptimeMillis() - knockFirstUptime + 80)
             val cx = pos[0]
-            // 紅點在右邊緣拍兩下 = 放大網頁,左邊緣 = 縮小
-            if (cx > 1f - WEB_EDGE || cx < WEB_EDGE) {
+            // 紅點在右邊緣拍兩下 = 放大網頁,左邊緣 = 縮小。
+            // 只在紅點貼到最邊(WEB_ZOOM_EDGE)、而且不在最下面 20% 時:影片右下角的全螢幕按鈕要點得到
+            if ((cx > 1f - WEB_ZOOM_EDGE || cx < WEB_ZOOM_EDGE) && pos[1] < WEB_ZOOM_MAX_Y) {
                 webZoom = (if (cx > 0.5f) webZoom * 1.25f else webZoom / 1.25f).coerceIn(1f, 3f)
                 renderer.zoom = webZoom
                 val maxPan = 0.5f - 0.5f / webZoom
@@ -3574,15 +3575,12 @@ class MainActivity : Activity(), SensorEventListener {
             return
         }
         menu.infoText = null
-        // 偽 3D / 立體加強開著時,資訊列顯示目前實際的強度(畫面看不出前後時會自動減弱)
+        // 偽 3D / 近景保護開著時,資訊列顯示目前實際的強度(畫面看不出前後時會自動減弱)
         menu.extraInfo = when {
             renderer.pseudo3d > 0f -> "偽3D ${(renderer.pseudoLevel * 100).roundToInt()}%"
-            else -> listOfNotNull(
-                if (renderer.stereoBoost > 0f) "立體加強 ${(renderer.boostLevel * 100).roundToInt()}%" else null,
-                if (renderer.nearGuard > 0f && renderer.boostGate)
-                    renderer.nearPullDeg.let { if (it >= 0.5f) "近景保護 拉回%.0f度".format(it) else "近景保護 待命" }
-                else null,
-            ).joinToString("  ")
+            renderer.nearGuard > 0f && renderer.boostGate ->
+                renderer.nearPullDeg.let { if (it >= 0.5f) "近景保護 拉回%.0f度".format(it) else "近景保護 待命" }
+            else -> ""
         }
         presentation?.videoStatus { st ->
             menu.hasVideo = st != null

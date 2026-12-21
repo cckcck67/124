@@ -59,7 +59,7 @@
 - 飛低下限 `MIN_ABOVE = 40` 公尺(地標頂端上方);面板飛高 / 飛低每次 1.3 倍(MainActivity `bumpFlight`)
 - 到新位置先等 3D 地圖成形(`gmp-steadychange`,最多 10 秒)
 
-**立體加強**(`StereoBoost.kt` + VrRenderer FS_180,2.0.195;VR180 / 魚眼)
+**立體加強**(已刪除:2.0.198 使用者說轉頭回來後畫面會跑偏,要求刪除 VR180 / 魚眼的立體加強;下面是當時的做法,比對程式留給近景保護用)
 - `renderer.stereoBoost`(VR 設定「立體加強」關 / 中 = 0.5,pref `m{模式}_sboost`,在 `halfSphereSettings`);`boostGate` 由 `autoAdjust` 設(不是網頁紅點)
 - 約 250ms:兩眼各畫成 160×160 讀回(`updateBoost`),複製後丟 `sbExec` 背景執行緒 `StereoBoost.update`:20×20 格,每格 12×12 去平均 SAD 在同一列 ±10% 搜尋,紋理太少 / 不唯一(最好 > 次好 × 0.8)不採用,拋物線小數;最遠 = 85% 分位數,rel = 視差 − 最遠(≤ 0,最多 −5%);有權重模糊補洞;時間平滑。算完 `sbDirty`,下一格 `uploadBoost`(灰階 0.5 + rel × 5)
 - 著色器:`uv.x += uShift × (地圖 − 0.5)`,`uShift = side × (−0.5 × stereoBoost / 5)` → 左眼 +a·d/2、右眼 −a·d/2,視差變 (1+a) 倍。和偽 3D 共用材質位置 7、不同材質
@@ -69,9 +69,10 @@
 
 **近景保護**(VR180 / 魚眼,2026-12-21;使用者:VR180 / 魚眼有些影片稍微雙影、人物貼很近時雙影,立體加強沒開;選方案 B)
 - `renderer.nearGuard`(VR 設定「近景保護」關 / 中 0.5 / 強 0.75,**預設中**;pref `m{模式}_nguard`,在 `halfSphereSettings`)、`nearComfortDeg`(中 3 度 / 強 2 度)
-- 和立體加強共用 `StereoBoost` 的兩眼比對(只要兩者之一開著就跑,`boostGate`)。`MAX_REL` 改 0.1(= 搜尋範圍 ±10%,才量得到很近的東西),立體加強自己只放大到 5%(`BOOST_REL`)
-- 每格額外視差 `StereoBoost.extra(v, boost, guard, comfort)` = boost × max(v, −5%) − guard × min(0, v + comfort);comfort = 舒適度數 ÷ 單眼視角(VR180 180、魚眼 190 / 網站視角)。地圖改存 0.5 + 額外視差 × 10,`sbShift` 固定 −0.05(左眼 +E/2、右眼 −E/2,和原本立體加強同一個方向公式)
+- 用 `StereoBoost` 的兩眼比對(`boostGate`)。`MAX_REL` 改 0.1(= 搜尋範圍 ±10%,才量得到很近的東西)
+- 每格額外視差 `StereoBoost.extra(v, guard, comfort)` = − guard × min(0, v + comfort);comfort = 舒適度數 ÷ 單眼視角(VR180 180、魚眼 190 / 網站視角)。地圖改存 0.5 + 額外視差 × 10,`sbShift` 固定 −0.05(左眼 +E/2、右眼 −E/2,和原本立體加強同一個方向公式)
 - 面板資訊列:「近景保護 拉回 x度」(`nearPullDeg` ≥ 0.5)或「近景保護 待命」
+- 使用者回報(2026-12-21):近景保護有作用、雙影有改善
 - 沒有做:整體往後推(遠景會超過無限遠、眼睛要往外分開,較不舒服)。測試 `StereoBoostTest.nearGuardPullsBack`
 - **待使用者實測**:近拍人物雙影有沒有改善、人物邊緣有沒有扭曲 / 背景被拖動、頭暈;資訊列的度數。改善不夠 → 調強或降低舒適度數;扭曲明顯 → 降低拉回比例
 
@@ -102,7 +103,8 @@
 - 點選用「第一下之前」的紅點位置(拍的時候手機會晃)
 
 **VR 網頁紅點**(MainActivity)
-- `WEB_EDGE = 0.05`:紅點貼到最邊緣、停 0.35 秒才捲動 / 平移;左右邊緣拍兩下 = 縮小 / 放大
+- `WEB_EDGE = 0.05`:紅點貼到最邊緣、停 0.35 秒才捲動 / 平移;左右邊緣拍兩下 = 縮小 / 放大,但只在 `WEB_ZOOM_EDGE` 0.03 內、而且不在最下面 20%(`WEB_ZOOM_MAX_Y`,影片右下角的全螢幕按鈕要點得到;2.0.198)
+- 我的最愛(`VrMenu.drawFavorites`)畫的時候沒有依躺姿上下翻,`hitTest` 的 favPage 也改用畫面上的 y(以前用 `yOf` 翻過,躺著時上下相反;2.0.198)
 - **VR 網頁工具列**(`openWebBar`、`VrMenu.webBar / favPage`):網頁 scrollY ≤ 2 且紅點在上緣 `WEB_BAR_HOLD_MS`(1.5 秒)叫出;和播完選單一樣紅點跟著頭、只用拍兩下(`menu.knockPage`);收起後紅點要先離開上緣(y > 0.2)才能再叫出。我的最愛 = 書籤(prefs `bookmarks`)
 - 紅點中心 = 正前方;網頁模式中**不叫出面板**(使用者說用不到;躺著用時抬頭會和往上捲衝突)
 - 離開網頁模式:點開影片全螢幕回到看影片,或按手機返回鍵離開 VR

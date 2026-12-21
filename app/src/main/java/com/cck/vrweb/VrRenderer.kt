@@ -50,8 +50,8 @@ class VrRenderer(
         const val COMP_H = 1000
         private const val P3_W = 128      // 偽 3D:影片縮成 128×72 算清晰度
         private const val P3_H = 72
-        private const val P3_UNIT = 7     // 偽 3D / 立體加強 景深圖的材質位置
-        private const val SB_S = 160      // 立體加強:每隻眼縮成 160×160 比對
+        private const val P3_UNIT = 7     // 偽 3D 景深圖 / 近景保護地圖的材質位置
+        private const val SB_S = 160      // 近景保護:每隻眼縮成 160×160 比對
         private const val DEPTH_W = 320   // 深度分析:整個左右3D 畫面縮成 320×90(單眼 160×90)
         private const val DEPTH_H = 90
         const val CAP_W = 448             // 小慧看畫面的截圖寬度(Gemini 只需要小圖)
@@ -146,7 +146,7 @@ class VrRenderer(
             uniform float uEnh;    // 畫質加強:銳利化強度(0 = 關)
             uniform float uClar;   // 畫質加強「強」:清晰感(較大範圍的明暗對比)
             uniform vec2 uTexel;   // 來源一個像素的大小(材質座標)
-            uniform sampler2D uDepth;   // 立體加強:每塊比最遠的景物近多少(0.5 = 一樣遠)
+            uniform sampler2D uDepth;   // 近景保護:每塊額外的視差(0.5 = 不動)
             uniform float uShift;
             varying vec2 vUv;
             // 取樣限制在這隻眼睛的範圍內(不會取到另一眼的畫面)
@@ -238,7 +238,7 @@ class VrRenderer(
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
-                // 立體加強:近的東西兩眼再往相反方向錯開一點(依兩眼比對出的真實前後)
+                // 近景保護:太近的東西兩眼往回錯開一點(依兩眼比對出的真實前後)
                 if (uShift != 0.0) uv.x = clamp(uv.x + uShift * (texture2D(uDepth, uv).r - 0.5), 0.0, 1.0);
                 uv = uv * uSrc.xy + uSrc.zw;
                 gl_FragColor = look(uv);
@@ -403,15 +403,11 @@ class VrRenderer(
     val pseudoLevel get() = if (p3Live) pseudo.strength else 0f
 
     /**
-     * 立體加強(VR180 / 魚眼):視差放大倍數 − 1(0 = 關,0.5 = 前後差距變 1.5 倍);
-     * boostGate = 現在適合用(MainActivity 設:不是網頁紅點)
-     */
-    @Volatile var stereoBoost = 0f
-    @Volatile var boostGate = false
-    /**
      * 近景保護(VR180 / 魚眼):人物貼近鏡頭、兩眼視差超過舒適範圍時,超過的部分拉回幾成(0 = 關);
-     * nearComfortDeg = 舒適範圍(度,比最遠的景物近多少以內不動)。和立體加強共用兩眼比對
+     * nearComfortDeg = 舒適範圍(度,比最遠的景物近多少以內不動)。兩眼比對用 StereoBoost;
+     * boostGate = 現在適合用(MainActivity 設:不是網頁紅點)。(「立體加強」2.0.198 刪除)
      */
+    @Volatile var boostGate = false
     @Volatile var nearGuard = 0f
     @Volatile var nearComfortDeg = 3f
     /** 近景保護目前最多拉回幾度(顯示用;0 = 沒有太近的東西) */
@@ -419,8 +415,6 @@ class VrRenderer(
         private set
     private var sbComfort = 0f      // 舒適範圍換成單眼寬度比例(依影片視角)
     private var sbDegPerEye = 180f
-    /** 立體加強目前比對得到的區塊比例(0~1,顯示用) */
-    val boostLevel get() = if (sbLive) boost.level else 0f
     private val boost = StereoBoost()
     private var sbFbo = 0
     private var sbTex = 0
@@ -905,7 +899,7 @@ class VrRenderer(
             pseudo.reset()
         }
         val p3Shift = if (p3) pseudo3d * pseudo.strength else 0f
-        val sb = (stereoBoost > 0f || nearGuard > 0f) && boostGate && !calib && isHalfSphere(m)
+        val sb = nearGuard > 0f && boostGate && !calib && isHalfSphere(m)
         if (sb) {
             // 單眼畫面寬 = 影片視角(VR180 = 180 度,魚眼不知道時 190 度)
             val eyeDeg = if (viewAngle > 0f) viewAngle.coerceIn(90f, 270f) else if (m == MODE_FISHEYE) 190f else 180f
@@ -1216,14 +1210,13 @@ class VrRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
 
-    /** 立體加強 / 近景保護的地圖上傳成 20×20 灰階材質(0.5 + 額外視差 × 10) */
+    /** 近景保護的地圖上傳成 20×20 灰階材質(0.5 + 額外視差 × 10) */
     private fun uploadBoost() {
         sbBytes.position(0)
-        val a = if (sbLive) stereoBoost else 0f
         val g = if (sbLive) nearGuard else 0f
         var pull = 0f
         for (v in boost.grid) {
-            val e = StereoBoost.extra(v, a, g, sbComfort)
+            val e = StereoBoost.extra(v, g, sbComfort)
             if (g > 0f) pull = maxOf(pull, g * -(v + sbComfort).coerceAtMost(0f))
             sbBytes.put(((0.5f + e * 10f) * 255f + 0.5f).toInt().coerceIn(0, 255).toByte())
         }
@@ -1242,7 +1235,7 @@ class VrRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
     }
 
-    /** 立體加強:左右眼各縮成 160×160 讀回,在背景執行緒比對(約 250ms 一次,算完下一格上傳) */
+    /** 近景保護:左右眼各縮成 160×160 讀回,在背景執行緒比對(約 250ms 一次,算完下一格上傳) */
     private fun updateBoost(c: FloatArray) {
         if (sbFbo == 0) {
             val ids = IntArray(1)
@@ -1260,7 +1253,7 @@ class VrRenderer(
                 GLES20.GL_TEXTURE_2D, sbTex, 0)
             val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            if (!ok) { stereoBoost = 0f; nearGuard = 0f; return }
+            if (!ok) { nearGuard = 0f; return }
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, sbFbo)
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
