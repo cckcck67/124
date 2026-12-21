@@ -81,6 +81,9 @@ class MainActivity : Activity(), SensorEventListener {
         const val WEB_YAW_RANGE = 0.9f     // VR 網頁紅點:左右轉頭約 ±26 度走完整個寬
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
         const val WEB_BAR_HOLD_MS = 1500L  // VR 網頁:網頁在最上面時紅點停在上緣多久叫出工具列
+        const val PICK_SHOW_MS = 2500L     // VR 檢測「左右間距比較」:每個選項顯示多久
+        const val PICK_ROUNDS = 5          //             比幾輪(每輪差距減半)
+        const val PICK_FIRST_STEP = 0.032f //             第一輪的差距(佔單眼寬度;五輪最多可移約 ±0.06)
         const val WEB_ZOOM_EDGE = 0.03f    //             左右邊緣拍兩下縮放:紅點要貼到最邊(頭轉過頭紅點停在 0.02 / 0.98)
         const val WEB_ZOOM_MAX_Y = 0.8f    //             最下面 20% 不縮放(全螢幕等按鈕在右下角)
         const val WEB_EDGE = 0.05f         //             紅點貼到最邊緣這一小段才捲動 / 縮放
@@ -2865,7 +2868,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun onBoxDoubleTap() {
         if (!vrMode) return
         buzz()
-        if (calibrating) { calibNext(); return }
+        if (calibrating) { calibNext(knockFirstUptime); return }
         val p = presentation ?: return
         if (menuOpen) {   // 面板 / 播完選單:直接按下紅點指著的按鈕
             val t = menu.hover
@@ -3309,6 +3312,8 @@ class MainActivity : Activity(), SensorEventListener {
             "閉上右眼,只用左眼看格子",
             "左右兩邊的格子一樣大、彎的樣子一樣 = 對了",
             "頭往左或往右轉一點來調整,調好拍兩下")),
+        // 比較間距(STEP_PICK):不用轉頭調,幾個間距輪流顯示,看到最舒服的那個拍兩下(pickChoose)
+        CalItem("左右間距比較(兩眼)", 0, "", 0f),
         CalItem("鏡片校正", 1, "格子線都是直的(不凸也不凹)", 0.12f),
         CalItem("中間空隙", 2, "", 0.03f, listOf(
             "左眼是藍色、右眼是橘色",
@@ -3425,12 +3430,82 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.calibLine = calStep == CalibArt.STEP_INTRO
     }
 
-    private fun calibNext() {
+    // ---- 左右間距比較(像配眼鏡「1 比較清楚還是 2」)----
+    // 每一輪:1 = 目前 − 差距、2 = 目前 + 差距、「一樣」= 目前,每 PICK_SHOW_MS 輪流換;
+    // 看到最舒服(最清楚、不重影、眼睛最輕鬆)的那個拍兩下 → 以它為準,差距減半,共 PICK_ROUNDS 輪
+    private var pickRound = 0
+    private var pickStep = 0f
+    private var pickBase = 0f
+    private var pickPhase = 0           // 0 = 1(較近)、1 = 2(較遠)、2 = 一樣
+    private var pickPrevPhase = 0
+    private var pickPhaseAt = 0L
+
+    private fun pickValue(phase: Int) = when (phase) {
+        0 -> pickBase - pickStep
+        1 -> pickBase + pickStep
+        else -> pickBase
+    }.coerceIn(calValues[0].min, calValues[0].max)
+
+    private fun startPick() {
+        pickRound = 0
+        pickStep = PICK_FIRST_STEP
+        pickBase = calVal[0]
+        pickPhase = 0
+        pickPrevPhase = 0
+        pickPhaseAt = SystemClock.uptimeMillis()
+        showPickPhase()
+        handler.removeCallbacks(pickTicker)
+        handler.postDelayed(pickTicker, PICK_SHOW_MS)
+    }
+
+    private val pickTicker = object : Runnable {
+        override fun run() {
+            if (!calibrating || calStep != CalibArt.STEP_PICK) return
+            pickPrevPhase = pickPhase
+            pickPhase = (pickPhase + 1) % 3
+            pickPhaseAt = SystemClock.uptimeMillis()
+            showPickPhase()
+            handler.postDelayed(this, PICK_SHOW_MS)
+        }
+    }
+
+    private fun showPickPhase() {
+        calVal[0] = pickValue(pickPhase)
+        applyCalib()
+        drawCalib()
+        redraw()
+    }
+
+    /** 拍兩下(at = 開始拍的時間):選那時候顯示的那一個 */
+    private fun pickChoose(at: Long) {
+        val now = SystemClock.uptimeMillis()
+        val t = if (at <= 0L || now - at > 1500L) now else at
+        val phase = if (t < pickPhaseAt) pickPrevPhase else pickPhase
+        pickBase = pickValue(phase)
+        pickStep /= 2f
+        pickRound++
+        if (pickRound >= PICK_ROUNDS) {
+            handler.removeCallbacks(pickTicker)
+            calVal[0] = pickBase
+            calibNext()
+            return
+        }
+        pickPhase = 0
+        pickPrevPhase = 0
+        pickPhaseAt = now
+        showPickPhase()
+        handler.removeCallbacks(pickTicker)
+        handler.postDelayed(pickTicker, PICK_SHOW_MS)
+    }
+
+    private fun calibNext(at: Long = 0L) {
+        if (calStep == CalibArt.STEP_PICK) { pickChoose(at); return }
         calStep++
         calBaseAz = lastAz
         if (calStep > CalibArt.STEP_DONE) { endCalibration(true); return }
         // VR視野:紅圓放在現在看的方向(以目前的頭為正前方)
         if (calStep == CalibArt.STEP_FOV) recenter = true
+        if (calStep == CalibArt.STEP_PICK) { startPick(); return }
         applyCalib()
         drawCalib()
         redraw()
@@ -3444,6 +3519,7 @@ class MainActivity : Activity(), SensorEventListener {
         val i = calStep - 1
         if (i !in calItems.indices) return
         val item = calItems[i]
+        if (item.rate <= 0f) return   // 比較間距:不用轉頭調
         val m: Float
         val dir: Float
         if (item.pitch) {
@@ -3477,6 +3553,13 @@ class MainActivity : Activity(), SensorEventListener {
                 "左右移動手機,", "讓中間白線對準盒子正中間",
                 "左眼只看到「左」、右眼只看到「右」",
                 "放好後拍盒子兩下(返回鍵 = 取消)")
+            CalibArt.STEP_PICK -> {
+                lines = listOf("$step/${calItems.size} 左右間距比較(兩眼一起看)  第 ${pickRound + 1}/$PICK_ROUNDS 次",
+                    "畫面會輪流換成 1、2、一樣",
+                    "哪一個格子最清楚、不重影、眼睛最輕鬆?",
+                    "看到那一個的時候拍兩下")
+                value = when (pickPhase) { 0 -> "1"; 1 -> "2"; else -> "一樣" }
+            }
             CalibArt.STEP_DONE -> lines = listOf("檢測完成") +
                     (0..3).map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
                     listOf("拍盒子兩下儲存")

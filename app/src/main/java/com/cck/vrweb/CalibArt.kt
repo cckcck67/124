@@ -11,10 +11,11 @@ import android.graphics.Paint
 object CalibArt {
     const val STEP_INTRO = 0    // 手機放正(畫面正中間的白線對準盒子中間)
     const val STEP_SYM = 1      // 左右間距確認:只給左眼看格子,左右對稱 = 畫面中心對準鏡片中心
-    const val STEP_LENS = 2
-    const val STEP_GAP = 3
-    const val STEP_FRAME = 4
-    const val STEP_DONE = 5
+    const val STEP_PICK = 2     // 左右間距比較:兩眼看同一張格子圖,幾個間距輪流顯示,選看起來最舒服的
+    const val STEP_LENS = 3
+    const val STEP_GAP = 4
+    const val STEP_FRAME = 5
+    const val STEP_DONE = 6
     const val STEP_FOV = 99     // VR視野(一排一樣大的圓):看不出差別,目前不在流程裡
 
     const val HALF = 1024
@@ -80,8 +81,8 @@ object CalibArt {
                 fill.color = 0xFFFF4040.toInt()
                 for (lon in -80..80 step 20) c.drawCircle(C + lon * px, C, 6f * px, fill)
             }
-            STEP_LENS -> {
-                // 整面格子線:鏡片校正對了,線都是直的
+            STEP_LENS, STEP_PICK -> {
+                // 整面格子線:鏡片校正對了,線都是直的(比較間距那步兩眼都看這張,位置一樣 = 在很遠的地方)
                 line.color = Hud.TEXT
                 line.strokeWidth = 3f
                 var x = C
@@ -120,6 +121,16 @@ object CalibArt {
         if (lines.isEmpty()) return
         val center = step == STEP_DONE
         val intro = step == STEP_INTRO
+        if (step == STEP_PICK) {
+            // 比較間距:正中間大大的號碼(現在顯示的是哪一個),說明放下面
+            text.textSize = 54f; text.color = Hud.BRIGHT
+            textBox(c, lines[0], 170f)
+            if (value.isNotEmpty()) { text.textSize = 220f; text.color = Hud.GREEN; textBox(c, value, C + 80f) }
+            text.textSize = 44f; text.color = Hud.TEXT
+            var py = 760f
+            for (s in lines.drop(1)) { textBox(c, s, py); py += 62f }
+            return
+        }
         if (step == STEP_FOV) {
             // 球面圖:文字放在水平線附近(上下太遠會被拉寬)
             text.textSize = 40f; text.color = Hud.BRIGHT
