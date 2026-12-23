@@ -186,12 +186,12 @@
 - 字級統一在 `Hud.SP_TITLE / SP_BODY / SP_SUB`(手機,sp)和 `Hud.VR_TEXT / VR_INFO / VR_INFO_SMALL`(VR 面板點陣圖像素);`Hud.DIM` 改 #8296AC
 - VR 設定頁固定兩欄 × 4 排,超過 8 項分頁(每頁 7 項 + `BTN_SET_PAGE`「下一頁」),`menu.setPage` 打開設定頁時歸 0;設定項目的 id 仍是全域的 `SET_MINUS + 2i`
 - 資訊列左右兩段;`menu.infoText`(空中遊覽)仍置中
-- 繼續觀看:`rememberVideoPos` 每 5 秒 → `saveContinue` 存 prefs `cont`(k web / local、u、n、p 秒數、d 長度),本機影片另存 `vpos`(檔案位置 → [秒數, 長度]);`resumeContinue` → `openUrl(url, 秒數)` / `playVideo(uri, 名稱, 秒數)`(`loadInWeb` 的 resumeAt 用 `WebPresentation.loadUrl(url, t, play)`)。DeoVR 的 App 播放器(APP_ORIGIN)不記
-- 首頁底部遙控器狀態:`remoteConnected()` 掃 `InputDevice`(鍵盤來源 + `isRemoteDevice`),`InputDeviceListener` 在 onResume / onPause 註冊
+- 我的影片接著播:`rememberVideoPos` 每 5 秒 → `saveVideoPos` 存 prefs `vpos`(檔案位置 → [秒數, 長度]),清單點了 `playVideo(uri, 名稱, 秒數)`;剩最後 10 秒 / 2% 內算看完,從頭播。首頁的「繼續觀看」2.0.201 做、2026-12-23 使用者說多餘(網頁重開本來就停在上次的地方)→ 刪除,首頁剩三張卡片
+- 首頁底部遙控器狀態 `remoteConnected()`:Android 11 以下用 `BluetoothAdapter.getProfileConnectionState(4 = HID_HOST)`(權限 BLUETOOTH,maxSdk 30,不跳詢問);12 以上看輸入裝置。`remoteTicker` 每 2 秒更新。2.0.201 只看輸入裝置名稱(`isRemoteDevice`),使用者遙控器沒開也顯示已連線(小米 9 有內建裝置的名稱不在 `builtInKeys`,是哪一個還不知道)。別的藍牙鍵盤連著也會算已連線
 - 我的影片:縮圖 `filesDir/thumbs/<hash>.jpg`、資料 prefs `vmeta`(檔案位置 → [寬, 高, 秒]),`MediaMetadataRetriever` 在 `thumbExec` 背景讀;3D / VR 只取左半(或上半)
 - `toast()` 在非 VR 時改成 `bigNotice`(decorView 下方的大字框,3.5 秒);VR 中仍是系統提示
 - 設定列 `child(名稱, 值, 說明)`:仍是 Button(StartupTest 用文字開頭找「▸ VR 與畫面」「VR 檢測」)
-- **待使用者實測**:VR 面板字大小 / 設定分頁好不好用、我的影片縮圖速度、繼續觀看是否接得上秒數(網站播放器不一定接受跳轉)
+- **待使用者實測**:VR 面板字大小 / 設定分頁好不好用、我的影片縮圖速度、我的影片接著播是否接得上、遙控器狀態對不對
 
 **網址列**:收起時右上角有三條線圖示(`barButton`,原本是文字「≡」);叫出後網頁再往下捲 40px 以上才收起
 
@@ -235,7 +235,7 @@
 - 長輩試戴:空中遊覽、街景散步、YouTube 360 旅遊影片,收集反應
 - 語音指令(固定指令:前進、停、迴轉、起飛、降落):要麥克風權限、耗電;建議「拍盒子後開始聽一句」,尚未做
 - 電影院的「鏡面補邊」:使用者說再看看,尚未決定
-- 首頁「編輯旅程」(自己拍的旅行影片 + 註解):尚未做;首頁那一格 2026-12-21 改成「繼續觀看」(介面健檢 B1),要做時再找位置
+- 首頁「編輯旅程」(自己拍的旅行影片 + 註解):尚未做;首頁那一格已拿掉,要做時再加回來
 - 小慧:如果使用者覺得設定頁調位置不方便,可做「戴著盒子拍盒子調大小」;語音結尾雜音偶爾還有(已切尾端底噪)
 - 上架 Google Play 前必須處理的事:見 [VERSIONS.md](VERSIONS.md) 最後一段
 

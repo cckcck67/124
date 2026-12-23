@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 首頁顯示藍牙遙控器有沒有連上(Android 11 以下;不會跳出詢問) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <!-- 和小慧聊天:聽你說話(手機的語音辨識) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 

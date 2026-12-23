@@ -81,6 +81,7 @@ class MainActivity : Activity(), SensorEventListener {
         const val WEB_YAW_RANGE = 0.9f     // VR 網頁紅點:左右轉頭約 ±26 度走完整個寬
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
         const val WEB_BAR_HOLD_MS = 1500L  // VR 網頁:網頁在最上面時紅點停在上緣多久叫出工具列
+        const val BT_HID_HOST = 4          // BluetoothProfile.HID_HOST(系統隱藏的常數):藍牙鍵盤、拍照遙控器這類
         const val PICK_SHOW_MS = 2500L     // VR 檢測「左右間距比較」:每個選項顯示多久
         const val PICK_ROUNDS = 5          //             比幾輪(每輪差距減半)
         const val PICK_FIRST_STEP = 0.032f //             第一輪的差距(佔單眼寬度;五輪最多可移約 ±0.06)
@@ -386,19 +387,13 @@ class MainActivity : Activity(), SensorEventListener {
             tile("網頁瀏覽", "YouTube・各種網站", "globe", "", true) { goWeb() },
             tile("空中遊覽", "3D 地圖飛行・街景散步", "balloon", "", true) { goFlight() },
             tile("我的影片", "手機裡的 3D / 360 影片", "video", "", true) { showMyVideos() },
-            // 原本的「編輯旅程・即將推出」佔四分之一首頁、點了沒作用 → 改成「繼續觀看」(介面健檢 B1)
-            loadContinue().let { cw ->
-                tile("繼續觀看", if (cw == null) "還沒有看過的影片" else "${cw.name}・看到 ${VrMenu.fmt(cw.pos)}",
-                    "replay", "", cw != null) { if (cw != null) resumeContinue(cw) else bigNotice("還沒有看過的影片", "看過的影片會出現在這裡") }
-            },
         )
-        for (r in 0 until 2) {
+        // 上排兩張、下排一張整排寬(「繼續觀看」使用者說多餘,2026-12-23 拿掉;接著播做在「我的影片」裡)
+        for (cards in listOf(tiles.take(2), tiles.drop(2))) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (c in 0 until 2) {
-                row.addView(tiles[r * 2 + c], LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    setMargins(dp(6), dp(6), dp(6), dp(6))
-                })
-            }
+            for (t in cards) row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                setMargins(dp(6), dp(6), dp(6), dp(6))
+            })
             grid.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         return hudPage().apply {
@@ -426,13 +421,30 @@ class MainActivity : Activity(), SensorEventListener {
     // ---------------- 首頁:藍牙遙控器連線狀態 ----------------
     private var homeRemoteLabel: TextView? = null
 
-    /** 現在有沒有連著的藍牙遙控器(看輸入裝置:不是手機本身的按鍵、會送按鍵) */
+    /**
+     * 現在有沒有連著的藍牙遙控器。
+     * Android 11 以下直接問系統「藍牙輸入裝置(HID)」有沒有連線:只看輸入裝置的名稱會把手機本身的裝置
+     * 誤認成遙控器(使用者:遙控器還沒開就顯示已連線)。Android 12 以上問這個要跳權限,
+     * 改看有沒有會送小顆按鍵(Enter)的外接裝置
+     */
+    @android.annotation.SuppressLint("WrongConstant", "MissingPermission")
     private fun remoteConnected(): Boolean = try {
-        android.view.InputDevice.getDeviceIds().any { id ->
+        val bt = (getSystemService(BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager)?.adapter
+        if (Build.VERSION.SDK_INT <= 30 && bt != null) {
+            bt.isEnabled && bt.getProfileConnectionState(BT_HID_HOST) == android.bluetooth.BluetoothProfile.STATE_CONNECTED
+        } else android.view.InputDevice.getDeviceIds().any { id ->
             val d = android.view.InputDevice.getDevice(id)
-            d != null && !d.isVirtual && d.supportsSource(android.view.InputDevice.SOURCE_KEYBOARD) && isRemoteDevice(d)
+            d != null && isRemoteDevice(d) && d.hasKeys(remoteSmall())[0]
         }
     } catch (e: Exception) { false }
+
+    /** 首頁顯示時每 2 秒更新一次連線狀態 */
+    private val remoteTicker = object : Runnable {
+        override fun run() {
+            if (homeRemoteLabel?.isAttachedToWindow == true) updateRemoteLabel()
+            handler.postDelayed(this, 2000)
+        }
+    }
 
     private fun updateRemoteLabel() {
         val tv = homeRemoteLabel ?: return
@@ -443,63 +455,16 @@ class MainActivity : Activity(), SensorEventListener {
         tv.setTextColor(if (on) Hud.TEXT else Hud.SUB)
     }
 
-    private val inputListener = object : android.hardware.input.InputManager.InputDeviceListener {
-        override fun onInputDeviceAdded(id: Int) { handler.post { updateRemoteLabel() } }
-        override fun onInputDeviceRemoved(id: Int) { handler.post { updateRemoteLabel() } }
-        override fun onInputDeviceChanged(id: Int) { handler.post { updateRemoteLabel() } }
-    }
+    // ---------------- 我的影片:記住看到哪裡 ----------------
 
-    // ---------------- 首頁:繼續觀看(介面健檢 B1)----------------
-    // prefs cont = {k: "web" / "local", u: 網址或檔案位置, n: 名稱, p: 秒數, d: 長度};播放中每 5 秒更新
-    private class ContinueItem(val local: Boolean, val url: String, val name: String, val pos: Double)
-
-    private fun loadContinue(): ContinueItem? = try {
-        val o = org.json.JSONObject(prefs.getString("cont", "") ?: "")
-        val u = o.optString("u")
-        if (u.isEmpty()) null else ContinueItem(o.optString("k") == "local", u, o.optString("n").ifEmpty { u }, o.optDouble("p", 0.0))
-    } catch (e: Exception) { null }
-
-    private fun resumeContinue(cw: ContinueItem) {
-        if (cw.local) {
-            val uri = Uri.parse(cw.url)
-            val ok = try { contentResolver.openFileDescriptor(uri, "r")?.close(); true } catch (e: Exception) { false }
-            if (!ok) {
-                prefs.edit().remove("cont").apply()
-                bigNotice("找不到這部影片", "可能已經被移動或刪除")
-                showOverlay(buildHome())
-                return
-            }
-            playVideo(uri, cw.name, cw.pos)
-        } else {
-            screen = SCREEN_WEB
-            subScreen = false
-            showOverlay(null)
-            menu.buttons = VrMenu.VIDEO_BUTTONS
-            applySettings()
-            openUrl(cw.url, cw.pos)
-        }
-    }
-
-    /** 播放中記下「繼續觀看」(本機影片也記在 vpos,我的影片清單顯示「看到幾分」) */
-    private fun saveContinue(pos: Double, dur: Double) {
-        val local = screen == SCREEN_VIDEO
-        val cur = curLocal
-        val o = org.json.JSONObject()
-        if (local) {
-            if (cur == null) return
-            o.put("k", "local").put("u", cur.first).put("n", cur.second)
-            try {
-                val m = org.json.JSONObject(prefs.getString("vpos", "{}") ?: "{}")
-                m.put(cur.first, org.json.JSONArray().put(pos).put(dur))
-                prefs.edit().putString("vpos", m.toString()).apply()
-            } catch (e: Exception) {}
-        } else {
-            val url = presentation?.currentUrl ?: return
-            if (!isWebPage(url)) return
-            o.put("k", "web").put("u", url).put("n", presentation?.currentTitle?.takeIf { it.isNotBlank() } ?: url)
-        }
-        o.put("p", pos).put("d", dur)
-        prefs.edit().putString("cont", o.toString()).apply()
+    /** 播放中每 5 秒記一次(prefs vpos:檔案位置 → [秒數, 長度]),我的影片清單點了就從這裡接著播 */
+    private fun saveVideoPos(pos: Double, dur: Double) {
+        val u = curLocal?.first ?: return
+        try {
+            val m = org.json.JSONObject(prefs.getString("vpos", "{}") ?: "{}")
+            m.put(u, org.json.JSONArray().put(pos).put(dur))
+            prefs.edit().putString("vpos", m.toString()).apply()
+        } catch (e: Exception) {}
     }
 
     private var curLocal: Pair<String, String>? = null   // 正在播的本機影片(檔案位置, 名稱)
@@ -817,11 +782,14 @@ class MainActivity : Activity(), SensorEventListener {
                 textSize = Hud.SP_SUB
                 setTextColor(Hud.SUB)
             }
-            val seen = vpos.optJSONArray(u)?.optDouble(0, 0.0) ?: 0.0
+            val pos = vpos.optJSONArray(u)?.optDouble(0, 0.0) ?: 0.0
+            val len = vpos.optJSONArray(u)?.optDouble(1, 0.0) ?: 0.0
+            val finished = len > 0 && pos > len - maxOf(10.0, len * 0.02).coerceAtMost(len * 0.5)   // 幾乎看完:下次從頭播
+            val seen = if (finished) 0.0 else pos
             fun showInfo(meta: VideoMeta?) {
                 val parts = ArrayList<String>()
                 if (meta != null) { parts.add(meta.format); if (meta.durSec > 0) parts.add("長 " + VrMenu.fmt(meta.durSec)) }
-                if (seen > 1) parts.add("看到 " + VrMenu.fmt(seen))
+                if (seen > 1) parts.add("從 " + VrMenu.fmt(seen) + " 接著播") else if (finished) parts.add("已看完")
                 info.text = parts.joinToString("・").ifEmpty { "點一下播放" }
             }
             showInfo(null)
@@ -1431,9 +1399,9 @@ class MainActivity : Activity(), SensorEventListener {
         openUrl(url)
     }
 
-    private fun openUrl(url: String, resumeAt: Double = -1.0) {
+    private fun openUrl(url: String) {
         urlInput.setText(if (url == WEB_START) "" else url)
-        loadInWeb(url, resumeAt)
+        loadInWeb(url)
         hideKeyboard()
         // 前往新網址後先收起網址列,在網頁最上面再往下拉才出現(起始頁不收)
         barShown = url == WEB_START
@@ -1445,7 +1413,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun loadInWeb(url: String, resumeAt: Double = -1.0) {
         val p = presentation
         if (p == null) pendingUrl = url
-        else if (resumeAt > 1) p.loadUrl(url, resumeAt, true)   // 繼續觀看:載入後跳到原本的秒數
+        else if (resumeAt > 1) p.loadUrl(url, resumeAt, true)   // 我的影片接著播:載入後跳到原本的秒數
         else p.loadUrl(url)
     }
 
@@ -1998,7 +1966,7 @@ class MainActivity : Activity(), SensorEventListener {
         p.videoStatus { st ->
             if (st != null && st.current > 1) {
                 lastPosUrl = url; lastPos = st.current
-                if (screen == SCREEN_WEB || screen == SCREEN_VIDEO) saveContinue(st.current, st.duration)
+                if (screen == SCREEN_VIDEO) saveVideoPos(st.current, st.duration)
             }
         }
     }
@@ -3964,8 +3932,8 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         appVisible = true
-        try { (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).registerInputDeviceListener(inputListener, handler) } catch (e: Exception) {}
-        updateRemoteLabel()
+        handler.removeCallbacks(remoteTicker)
+        handler.post(remoteTicker)
         pendingRecover?.let { (url, pos) ->
             pendingRecover = null
             recreateWeb(url, pos)
@@ -3992,7 +3960,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         appVisible = false
-        try { (getSystemService(INPUT_SERVICE) as android.hardware.input.InputManager).unregisterInputDeviceListener(inputListener) } catch (e: Exception) {}
+        handler.removeCallbacks(remoteTicker)
         if (renderer.showCompanion) companion.stop()
         stopChatAudio()
         if (screen == SCREEN_WEB) saveWebUrl()
