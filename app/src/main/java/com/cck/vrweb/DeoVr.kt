@@ -33,6 +33,7 @@ object DeoVr {
             format == 2 && viewAngle <= 230 && projection == 1 -> VrRenderer.MODE_FISHEYE
             format == 2 && viewAngle <= 230 && projection == 0 -> VrRenderer.MODE_VR180
             format == 1 && viewAngle >= 300 -> VrRenderer.MODE_TB360
+            format == 0 && viewAngle >= 300 && projection == 0 -> VrRenderer.MODE_360
             else -> null
         }
 

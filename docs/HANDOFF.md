@@ -182,6 +182,18 @@
   - 2.0.178 使用者試 Matcha:快了但「太人工」→ 自己切回 Gemini 聲音(紀錄:Gemini 想 1~5 秒、Gemini 聲音約 5 秒)。預設仍是離線,使用者的手機已選 Gemini
   - 使用者問能不能用手機上的「Muse AI」App(com.facebook.aura,Meta 2026-09 推出的個人 AI 助理):App 不能被別的 App 呼叫;Meta Model API 的 Muse Spark 要付費(每百萬 token 輸入 1.25 / 輸出 4.25 美元,每句約 0.002 美元)、只開放美國開發者 → 先繼續用 Gemini
 
+**每部影片記住調整**(2026-12-26,參考 cardboard-vr180 的做法、程式自己寫)
+- prefs `vadj` = {影片記號: {mode, m2_ipd…(和預設的差), t}},`MAX_ADJ` 300;開關 prefs `perVideo` 預設開。只有 ipd / fov / zoom(`isPerVideo`),調整時寫到影片記錄、不動共用值;關掉就和以前一樣改全部
+- 記號 `videoKey()`:本機 `L:`檔案位置、網頁 `W:`網址(YouTube 用 v)、DeoVR 播放器 `D:`影片網頁或片名(`deovrKey`,影片檔網址會變)
+- `applyVideoMode`:有記錄用記錄的模式,沒有就 `detectByAspect`;進 VR 時和 VR 中換影片時(tick,`modeDoneKey`)都會做,找不到影片最多試 10 次。`setMode` 不再寫 prefs `mode`,只有 `chooseMode`(面板選)寫,且 2D / 電影院才當成之後的預設
+**影片格式**(`VideoFormat.kt`,只用在我的影片;網頁影片仍只看比例):MP4 標記(V2 st3d / sv3d、V1 uuid XML)→ 檔名 → 2:1 的畫面(左右像 = VR180、最左最右接得起來 = 360)→ 比例。結果存 `vmeta` 第 4、5 欄。測試 `VideoFormatTest`
+- `MODE_360 = 7`(單眼 360,`isSphere`);DeoVR 單眼 360 也改用 App 播放器
+**鏡片校正第二項**:`uK` 改 vec2(k1, k2),`1 + (k1 + k2·s)·s`;`renderer.distortion2`、prefs `k2`(預設 0 = 和以前一樣),只在 VR 檢測的 `STEP_EDGE` 調,不在 VR 設定頁
+**面板位置與角度**(2026-12-26,使用者:為了看影片往上 / 往下置中後,面板越來越遠;按鈕太多要兩排)
+- `VrMenu`:`HEIGHT` 0.44、離邊緣 `EDGE` 0.07、點陣圖 H 544、按鈕兩排(`ROW_H` 146,陣列前一半在靠中間那排);`SIT_OPEN` 35 度(空中遊覽 45)、`LIE_OPEN` 20 / 17 / 28 度,關閉 = 打開 × 0.7
+- `centerDown` = 目前正前方比「進 VR 後第一次置中」(`needBase` / `baseU`)往下移多少;往面板方向移過的角度從 `openAt` 扣掉,最少 `OPEN_MIN` 14 度
+- **待使用者實測**:會不會太容易誤叫出面板(低頭 35 度)→ 調 `SIT_OPEN`;面板會不會擋太多畫面 → 調 `EDGE` / `HEIGHT`
+
 **介面健檢改版**(2026-12-21,見 [UI_REVIEW.md](UI_REVIEW.md);除了 C1 起始頁大按鈕,其他都做了)
 - 字級統一在 `Hud.SP_TITLE / SP_BODY / SP_SUB`(手機,sp)和 `Hud.VR_TEXT / VR_INFO / VR_INFO_SMALL`(VR 面板點陣圖像素);`Hud.DIM` 改 #8296AC
 - VR 設定頁固定兩欄 × 4 排,超過 8 項分頁(每頁 7 項 + `BTN_SET_PAGE`「下一頁」),`menu.setPage` 打開設定頁時歸 0;設定項目的 id 仍是全域的 `SET_MINUS + 2i`

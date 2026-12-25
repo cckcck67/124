@@ -10,7 +10,7 @@ import android.graphics.Shader
 /**
  * 控制面板。坐姿:低頭叫出,放在畫面下方;躺平:抬頭叫出,放在畫面上方。
  * 各排由「靠近畫面中央」往外依序是:
- * 空白列(游標從這裡開始,不會誤觸)→ 進度條 → 按鈕 → 資訊列。
+ * 空白列(游標從這裡開始,不會誤觸)→ 進度條 → 兩排按鈕(常用的在靠中間那排)→ 資訊列。
  * 「模式」按鈕會拉出選項列,看著選項就能選;選項拉出時其他按鈕暫停作用。
  * 「設定」按鈕切換到設定頁:每項有 − / + 按鈕,邊看邊調;抬頭收起面板就離開設定頁。
  * 用「注視停留」選取(看著不動一下子就觸發),不用打開 VR 盒子點螢幕。
@@ -22,21 +22,23 @@ class VrMenu {
         // 面板在畫面上的位置(比例,y 向下)
         const val X0 = 0.2f
         const val X1 = 0.8f
-        private const val HEIGHT = 0.35f
+        private const val HEIGHT = 0.44f
+        private const val EDGE = 0.07f       // 離畫面邊緣留一段(靠中間一點,鏡片邊緣看不清楚)
 
         /** 躺平模式:面板在畫面上方 */
         @Volatile var lying = false
-        val Y0 get() = if (lying) 0f else 1f - HEIGHT
-        val Y1 get() = if (lying) HEIGHT else 1f
+        val Y0 get() = if (lying) EDGE else 1f - EDGE - HEIGHT
+        val Y1 get() = Y0 + HEIGHT
 
         // 面板點陣圖大小
         const val W = 1280
-        const val H = 432
+        const val H = 544
 
         // 坐姿(面板在下方)時各排的上下緣;躺平時上下鏡射
-        private const val START_END = 70f    // 空白列
-        private const val BAR_END = 192f     // 進度條 / 選項列
-        private const val BTN_END = 352f     // 按鈕列,以下是資訊列
+        private const val START_END = 50f    // 空白列
+        private const val BAR_END = 170f     // 進度條 / 選項列
+        private const val ROW_H = 146f       // 一排按鈕(共兩排)
+        private const val BTN_END = BAR_END + 2 * ROW_H   // 按鈕兩排,以下是資訊列
         private const val BAR_L = 50f
         private const val BAR_R = 1230f
         private const val ROW_L = 20f
@@ -88,28 +90,30 @@ class VrMenu {
             "前進", "迴轉", "自動走", "走慢", "走快", "回降落點",
             "", "", "", "網頁")
 
+        // 按鈕都分兩排,前一半在靠畫面中間那排(perRow)
         /** 影片(網頁、我的影片)用的按鈕 */
-        val VIDEO_BUTTONS = intArrayOf(BTN_POSTURE, BTN_VOL_DOWN, BTN_VOL_UP, BTN_FWD, BTN_MODE, BTN_RECENTER, BTN_SETTINGS)
+        val VIDEO_BUTTONS = intArrayOf(BTN_VOL_DOWN, BTN_VOL_UP, BTN_FWD, BTN_RECENTER,
+            BTN_MODE, BTN_POSTURE, BTN_SETTINGS)
         /** 網頁影片:多一個「網頁」(停止播放,在 VR 中用紅點操作網頁) */
-        val WEB_VIDEO_BUTTONS = intArrayOf(BTN_POSTURE, BTN_VOL_DOWN, BTN_VOL_UP, BTN_FWD, BTN_MODE, BTN_WEB,
-            BTN_RECENTER, BTN_SETTINGS)
+        val WEB_VIDEO_BUTTONS = intArrayOf(BTN_VOL_DOWN, BTN_VOL_UP, BTN_FWD, BTN_RECENTER,
+            BTN_MODE, BTN_WEB, BTN_POSTURE, BTN_SETTINGS)
         /** 空中遊覽用的按鈕(設定也是空中遊覽自己的,和影片分開) */
         // 給長輩、小孩用:速度、高度直接放在第一層
-        val FLIGHT_BUTTONS = intArrayOf(BTN_POSTURE, BTN_FLY_PAUSE, BTN_FLY_NEXT, BTN_FLY_LAND,
-            BTN_FLY_SLOWER, BTN_FLY_FASTER, BTN_FLY_LOWER, BTN_FLY_HIGHER, BTN_RECENTER, BTN_SETTINGS)
+        val FLIGHT_BUTTONS = intArrayOf(BTN_FLY_PAUSE, BTN_FLY_NEXT, BTN_FLY_LAND, BTN_FLY_LOWER, BTN_FLY_HIGHER,
+            BTN_FLY_SLOWER, BTN_FLY_FASTER, BTN_RECENTER, BTN_POSTURE, BTN_SETTINGS)
 
         /** 降落到街景後:散步用的按鈕 */
-        val WALK_BUTTONS = intArrayOf(BTN_POSTURE, BTN_WALK_FWD, BTN_WALK_BACK, BTN_WALK_AUTO,
-            BTN_WALK_SLOWER, BTN_WALK_FASTER, BTN_WALK_HOME, BTN_FLY_LAND, BTN_RECENTER, BTN_SETTINGS)
+        val WALK_BUTTONS = intArrayOf(BTN_WALK_FWD, BTN_WALK_BACK, BTN_WALK_AUTO, BTN_WALK_HOME, BTN_FLY_LAND,
+            BTN_WALK_SLOWER, BTN_WALK_FASTER, BTN_RECENTER, BTN_POSTURE, BTN_SETTINGS)
 
         // 順序對應 VrRenderer.MODE_*
-        val MODE_NAMES = arrayOf("2D", "左右3D", "VR180", "上下VR", "環顧", "電影院", "魚眼")
+        val MODE_NAMES = arrayOf("2D", "左右3D", "VR180", "上下VR", "環顧", "電影院", "魚眼", "360")
         // 「模式」選單裡的排列順序(電影院排在 2D 後面)
-        val MODE_ORDER = intArrayOf(0, 5, 1, 2, 6, 3, 4)
+        val MODE_ORDER = intArrayOf(0, 5, 1, 2, 6, 7, 3, 4)
 
         // 設定頁:固定兩欄 × 4 排(字才能放大,介面健檢 A1),超過 8 項就分頁:每頁 7 項 + 「下一頁」
         private const val SET_TOP = 80f
-        private const val SET_ROW_H = 86f
+        private const val SET_ROW_H = 112f
         private const val SET_COLS = 2
         private const val SET_SLOTS = 8
         private const val SET_PER_PAGE = 7
@@ -158,6 +162,7 @@ class VrMenu {
     val knockPage get() = endPage || webBar || favPage
     fun favCount() = (favNames.size - favStart).coerceIn(0, FAV_PER_PAGE)
     var settingRows: List<Pair<String, String>> = emptyList()   // 設定頁每項的 (名稱, 數值)
+    var settingsNote = ""      // 設定頁最上面的說明(哪些只改這部影片)
     var setPage = 0            // 設定頁目前在第幾頁(打開設定頁時歸 0)
 
     private val hp = HudPainter()
@@ -165,6 +170,11 @@ class VrMenu {
     private val rect = RectF()
 
     private fun canSeek() = hasVideo && duration > 0
+
+    // ---- 兩排按鈕 ----
+    private fun perRow() = (buttons.size + 1) / 2
+    private fun rowStart(row: Int) = row * perRow()
+    private fun rowCount(row: Int) = if (row == 0) perRow() else buttons.size - perRow()
 
     fun optionNames(): Array<String> = Array(MODE_ORDER.size) { MODE_NAMES[MODE_ORDER[it]] }
     private fun selectedOption() = MODE_ORDER.indexOf(mode)
@@ -237,9 +247,10 @@ class VrMenu {
             }
             return if (canSeek() && px >= BAR_L - 20 && px <= BAR_R + 20) BAR else NONE
         }
-        val i = ((px - ROW_L) / ((ROW_R - ROW_L) / buttons.size)).toInt()
-        if (i !in buttons.indices) return NONE
-        val id = buttons[i]
+        val row = ((py - BAR_END) / ROW_H).toInt().coerceIn(0, 1)
+        val n = rowCount(row)
+        if (n <= 0) return NONE
+        val id = buttons[rowStart(row) + ((px - ROW_L) / ((ROW_R - ROW_L) / n)).toInt().coerceIn(0, n - 1)]
         // 選項拉出時,只有原本那顆按鈕(再看一次 = 收起)有作用,避免移動時誤觸
         return if (popup != NONE && id != popup) NONE else id
     }
@@ -280,7 +291,7 @@ class VrMenu {
         1 -> "m3d"
         2 -> "m180"
         3 -> "mtb"
-        4 -> "m360"
+        4, VrRenderer.MODE_360 -> "m360"
         else -> "m2d"
     }
 
@@ -387,7 +398,11 @@ class VrMenu {
 
     private fun drawSettings(c: Canvas) {
         val pages = setPages()
-        drawTag(c, if (pages > 1) "SETTINGS  ${setPage + 1}/$pages" else "CONTROL // SETTINGS")
+        if (settingsNote.isEmpty()) drawTag(c, "CONTROL // SETTINGS")
+        else {
+            val (nt, nb) = band(14f, SET_TOP)
+            hp.glowText(c, settingsNote, W / 2f, (nt + nb) / 2 + 11f, Hud.VR_INFO_SMALL, Hud.SUB, W - 160f, 0)
+        }
         val w = cellW()
         for (slot in 0 until pageCount()) {
             val i = pageStart() + slot
@@ -484,10 +499,12 @@ class VrMenu {
         }
 
         // ---- 按鈕 ----
-        val (btnTop, btnBottom) = band(BAR_END, BTN_END)
-        val bw = (ROW_R - ROW_L) / buttons.size
-        for (i in buttons.indices) {
-            val id = buttons[i]
+        for (k in buttons.indices) {
+            val row = if (k < perRow()) 0 else 1
+            val i = k - rowStart(row)
+            val bw = (ROW_R - ROW_L) / rowCount(row)
+            val (btnTop, btnBottom) = band(BAR_END + row * ROW_H, BAR_END + (row + 1) * ROW_H)
+            val id = buttons[k]
             val label = when (id) {
                 BTN_POSTURE -> if (lying) "躺平" else "坐姿"
                 BTN_MODE -> MODE_NAMES[mode]
@@ -496,7 +513,7 @@ class VrMenu {
                 BTN_WALK_AUTO -> if (walking) "停止" else "自動走"
                 else -> LABELS[id]
             }
-            drawButton(c, ROW_L + i * bw + 6, btnTop + 8, ROW_L + (i + 1) * bw - 6, btnBottom - 8,
+            drawButton(c, ROW_L + i * bw + 6, btnTop + 6, ROW_L + (i + 1) * bw - 6, btnBottom - 6,
                 hover == id || popup == id, if (hover == id) dwell else 0f, label, iconFor(id),
                 faded = popup != NONE && popup != id)
         }

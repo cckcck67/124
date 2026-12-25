@@ -36,7 +36,7 @@ class DeoVrJsonTest {
         assertEquals(VrRenderer.MODE_FISHEYE, mode("fisheye", "sbs"))
         assertEquals(VrRenderer.MODE_SBS, mode("flat", "sbs"))
         assertEquals(VrRenderer.MODE_2D, mode("flat", "off"))
-        assertNull(mode("sphere", "off"))   // 單眼 360:App 還不支援
+        assertEquals(VrRenderer.MODE_360, mode("sphere", "off"))   // 單眼 360
     }
 
     @Test

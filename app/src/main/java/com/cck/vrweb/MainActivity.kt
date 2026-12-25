@@ -82,6 +82,7 @@ class MainActivity : Activity(), SensorEventListener {
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
         const val WEB_BAR_HOLD_MS = 1500L  // VR 網頁:網頁在最上面時紅點停在上緣多久叫出工具列
         const val BT_HID_HOST = 4          // BluetoothProfile.HID_HOST(系統隱藏的常數):藍牙鍵盤、拍照遙控器這類
+        const val MAX_ADJ = 300            // 最多記住幾部影片的調整
         const val PICK_SHOW_MS = 2500L     // VR 檢測「左右間距比較」:每個選項顯示多久
         const val PICK_ROUNDS = 5          //             比幾輪(每輪差距減半)
         const val PICK_FIRST_STEP = 0.032f //             第一輪的差距(佔單眼寬度;五輪最多可移約 ±0.06)
@@ -99,15 +100,14 @@ class MainActivity : Activity(), SensorEventListener {
 
         // 低頭控制面板(單位:弧度,以水平線為準)
         // 叫出面板的角度(弧度,相對於正前方)
-        const val SIT_OPEN = 0.873f      // 坐姿:低頭約 50 度打開
-        const val SIT_CLOSE = 0.70f      //       回到約 40 度內關閉
-        const val LIE_OPEN = 0.436f      // 躺平(VR180 / 上下VR):抬頭約 25 度打開
-        const val LIE_CLOSE = 0.30f      //       回到約 17 度內關閉
-        const val LIE_OPEN_FLAT = 0.349f // 躺平(2D / 左右3D):抬頭約 20 度打開
-        const val LIE_CLOSE_FLAT = 0.24f //       回到約 14 度內關閉
-        const val LIE_OPEN_YT = 0.611f   // 躺平(YT環顧):抬頭約 35 度打開(抬頭看影片上方時不會誤開)
-        const val LIE_CLOSE_YT = 0.436f  //       回到約 25 度內關閉
-        const val MENU_Y_RANGE = 0.48f   // 面板一端到另一端 = 頭轉約 27 度
+        const val SIT_OPEN = 0.611f      // 坐姿:低頭約 35 度打開(原本 50 度,使用者要靠中間一點)
+        const val SIT_OPEN_YT = 0.785f   // 坐姿(空中遊覽):約 45 度(會低頭看地面,不要誤開)
+        const val LIE_OPEN = 0.349f      // 躺平(VR180 / 360):抬頭約 20 度打開
+        const val LIE_OPEN_FLAT = 0.297f // 躺平(2D / 左右3D):抬頭約 17 度打開
+        const val LIE_OPEN_YT = 0.489f   // 躺平(空中遊覽):抬頭約 28 度打開(抬頭看上方時不會誤開)
+        const val OPEN_MIN = 0.244f      // 往面板方向置中過:扣掉已經移過去的角度,最少約 14 度
+        const val CLOSE_RATIO = 0.7f     // 回到打開角度的 7 成以內就關閉
+        const val MENU_Y_RANGE = 0.44f   // 面板一端到另一端 = 頭轉約 25 度
         const val OPEN_GRACE_MS = 500L   // 面板剛打開的這段時間不觸發任何按鈕
         const val MENU_YAW_RANGE = 1.35f // 面板左端到右端 = 轉頭約 77 度
         const val CURSOR_TAU = 0.06f     // 游標平滑的時間常數(秒),越大越穩、越慢
@@ -173,6 +173,10 @@ class MainActivity : Activity(), SensorEventListener {
     private val refU = FloatArray(3)
     private val refF = FloatArray(3)
     @Volatile private var needLevelRef = true
+    // 進 VR(或換坐姿 / 躺平)後第一次置中 = 自然的正前方;之後再置中時記下新的正前方往下移了多少(弧度)
+    @Volatile private var needBase = true
+    private val baseU = FloatArray(3)
+    @Volatile private var centerDown = 0f
     @Volatile private var recenter = false
     @Volatile private var recenterAt = 0L
     @Volatile private var lastAz = 0f
@@ -213,6 +217,7 @@ class MainActivity : Activity(), SensorEventListener {
         updatePageSize()
         renderer.useMipmap = quality >= QUALITY_4K
         renderer.distortion = prefs.getFloat("k", 0.15f)
+        renderer.distortion2 = prefs.getFloat("k2", 0f)
         VrMenu.lying = prefs.getBoolean("lying", false)
 
         glView = GLSurfaceView(this).apply {
@@ -608,6 +613,24 @@ class MainActivity : Activity(), SensorEventListener {
                 prefs.edit().putBoolean("autoAdjust", !prefs.getBoolean("autoAdjust", true)).apply()
                 showSettings()
             }
+            child("每部影片記住調整", if (perVideoOn()) "開" else "關",
+                "模式、左右間距、VR視野、畫面大小;關掉後調整會套用到全部影片") {
+                prefs.edit().putBoolean("perVideo", !perVideoOn()).apply()
+                showSettings()
+            }
+            if (adjAll.length() > 0) child("清除記住的調整", "${adjAll.length()} 部", "全部影片回到預設") {
+                val dlg = AlertDialog.Builder(this@MainActivity)
+                    .setTitle("清除 ${adjAll.length()} 部影片記住的調整?")
+                    .setPositiveButton("清除") { _, _ ->
+                        for (k in adjAll.keys().asSequence().toList()) adjAll.remove(k)
+                        prefs.edit().remove("vadj").apply()
+                        showSettings()
+                    }
+                    .setNegativeButton("取消", null)
+                    .create()
+                dlg.setOnDismissListener { hideSystemBars() }
+                dlg.show()
+            }
         }
         section("操作方式", "拍盒子兩下") {
             child("拍盒子兩下的靈敏度", KNOCK_NAMES[prefs.getInt("knock", 1).coerceIn(0, 2)], "VR 中拍兩下 = 點選") {
@@ -818,7 +841,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { setMargins(0, dp(5), 0, dp(5)) })
-            loadVideoMeta(u) { meta, bmp ->
+            loadVideoMeta(u, name) { meta, bmp ->
                 if (bmp != null) thumb.setImageBitmap(bmp)
                 showInfo(meta)
             }
@@ -839,22 +862,23 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     // ---- 我的影片的縮圖與資料(背景讀,縮圖存 filesDir/thumbs,資料存 prefs vmeta)----
+    // vmeta:檔案位置 → [寬, 高, 秒, 模式(-1 = 一般影片), 視角]
     private class VideoMeta(val format: String, val durSec: Double)
     private val thumbExec by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
 
-    /** 依長寬比猜格式(和進 VR 時的自動判斷一致) */
-    private fun formatName(w: Int, h: Int): String {
-        if (w <= 0 || h <= 0) return "影片"
-        val r = w.toFloat() / h
-        return when {
-            r >= 3.2f -> "左右3D"
-            r in 1.85f..2.15f -> "VR180 / 360"
-            r in 0.9f..1.1f -> "上下3D 360"
-            else -> "一般影片"
-        }
+    private fun formatName(mode: Int) = when (mode) {
+        VrRenderer.MODE_TB360 -> "上下3D 360"
+        in VrMenu.MODE_NAMES.indices -> VrMenu.MODE_NAMES[mode]
+        else -> "一般影片"
     }
 
-    private fun loadVideoMeta(u: String, done: (VideoMeta?, android.graphics.Bitmap?) -> Unit) {
+    private fun readTag(u: Uri): VideoFormat.Tag? = try {
+        contentResolver.openFileDescriptor(u, "r")?.use { fd ->
+            java.io.FileInputStream(fd.fileDescriptor).use { VideoFormat.readTag(it.channel) }
+        }
+    } catch (e: Exception) { null }
+
+    private fun loadVideoMeta(u: String, name: String, done: (VideoMeta?, android.graphics.Bitmap?) -> Unit) {
         val key = Integer.toHexString(u.hashCode())
         val file = java.io.File(java.io.File(filesDir, "thumbs"), "$key.jpg")
         val cached = try { org.json.JSONObject(prefs.getString("vmeta", "{}") ?: "{}").optJSONArray(u) } catch (e: Exception) { null }
@@ -862,8 +886,8 @@ class MainActivity : Activity(), SensorEventListener {
             var meta: VideoMeta? = null
             var bmp: android.graphics.Bitmap? = null
             try {
-                if (cached != null && file.exists()) {
-                    meta = VideoMeta(formatName(cached.optInt(0), cached.optInt(1)), cached.optDouble(2, 0.0))
+                if (cached != null && cached.length() >= 5 && file.exists()) {
+                    meta = VideoMeta(formatName(cached.optInt(3, -1)), cached.optDouble(2, 0.0))
                     bmp = android.graphics.BitmapFactory.decodeFile(file.path)
                 } else {
                     val mr = android.media.MediaMetadataRetriever()
@@ -874,15 +898,21 @@ class MainActivity : Activity(), SensorEventListener {
                         val rot = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                         if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
                         val dur = (mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
-                        meta = VideoMeta(formatName(w, h), dur)
                         val at = (minOf(dur * 0.1, 10.0) * 1_000_000).toLong()
                         val frame = mr.getFrameAtTime(at, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        val luma = frame?.let { f ->
+                            val px = IntArray(128 * 64)
+                            android.graphics.Bitmap.createScaledBitmap(f, 128, 64, true).getPixels(px, 0, 128, 0, 0, 128, 64)
+                            IntArray(px.size) { i -> val c = px[i]; ((c shr 16 and 255) * 77 + (c shr 8 and 255) * 150 + (c and 255) * 29) shr 8 }
+                        }
+                        val fmt = VideoFormat.decide(readTag(Uri.parse(u)), name, w, h, luma, 128, 64)
+                        val fm = fmt?.mode ?: -1
+                        meta = VideoMeta(formatName(fm), dur)
                         if (frame != null) {
                             // 3D / VR 影片只取一隻眼(左半或上半),縮圖才不會是兩張並排
-                            val r = frame.width.toFloat() / frame.height
                             val src = when {
-                                r >= 1.85f -> android.graphics.Bitmap.createBitmap(frame, 0, 0, frame.width / 2, frame.height)
-                                r in 0.9f..1.1f -> android.graphics.Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height / 2)
+                                fm == VrRenderer.MODE_SBS || VrRenderer.isHalfSphere(fm) -> android.graphics.Bitmap.createBitmap(frame, 0, 0, frame.width / 2, frame.height)
+                                fm == VrRenderer.MODE_TB360 -> android.graphics.Bitmap.createBitmap(frame, 0, 0, frame.width, frame.height / 2)
                                 else -> frame
                             }
                             val tw = 320
@@ -892,7 +922,7 @@ class MainActivity : Activity(), SensorEventListener {
                             file.outputStream().use { bmp!!.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
                         }
                         val all = try { org.json.JSONObject(prefs.getString("vmeta", "{}") ?: "{}") } catch (e: Exception) { org.json.JSONObject() }
-                        all.put(u, org.json.JSONArray().put(w).put(h).put(dur))
+                        all.put(u, org.json.JSONArray().put(w).put(h).put(dur).put(fm).put((fmt?.angle ?: 0f).toDouble()))
                         prefs.edit().putString("vmeta", all.toString()).apply()
                     } finally { try { mr.release() } catch (e: Exception) {} }
                 }
@@ -1328,7 +1358,95 @@ class MainActivity : Activity(), SensorEventListener {
         if (st.key == "lens") "k"   // 鏡片是盒子的特性,不分模式
         else if (screen == SCREEN_FLIGHT) "fly_${st.key}" else "m${renderer.mode}_${st.key}"
 
-    private fun settingValue(st: Setting) = prefs.getFloat(prefKey(st), st.def(renderer.mode))
+    /** 這個模式的預設值(所有影片共用) */
+    private fun baseValue(st: Setting) = prefs.getFloat(prefKey(st), st.def(renderer.mode))
+
+    private fun settingValue(st: Setting): Float {
+        val d = if (isPerVideo(st)) videoRecord()?.optDouble(prefKey(st), 0.0)?.toFloat() ?: 0f else 0f
+        return (baseValue(st) + d).coerceIn(st.min, st.max)
+    }
+
+    // ---------------- 每部影片記住自己的調整 ----------------
+    // prefs vadj = {影片: {mode: 自己選的模式, m2_ipd: 和預設差多少, t: 最後改的時間}},最多 MAX_ADJ 部。
+    // 只記左右間距、VR視野、畫面大小(跟影片拍法有關);存「和預設的差」,重新做 VR 檢測後仍然適用。
+    // 鏡片、空隙、面板距離等是盒子的特性,所有影片共用
+    private val adjAll: org.json.JSONObject by lazy {
+        try { org.json.JSONObject(prefs.getString("vadj", "{}") ?: "{}") } catch (e: Exception) { org.json.JSONObject() }
+    }
+    private var deovrKey: String? = null       // App 播放器正在播的 DeoVR 影片(影片檔網址每次不同,不能當記號)
+    private var modeDoneKey: String? = null    // 已經決定好模式的影片
+
+    private fun perVideoOn() = prefs.getBoolean("perVideo", true)
+
+    private fun isPerVideo(st: Setting) = perVideoOn() && (st.key == "ipd" || st.key == "fov" || st.key == "zoom") && videoKey() != null
+
+    /** 目前影片的記號;不是在看影片時 null */
+    private fun videoKey(): String? = when (screen) {
+        SCREEN_VIDEO -> curLocal?.let { "L:" + it.first }
+        SCREEN_WEB -> {
+            val url = presentation?.currentUrl
+            when {
+                DeoVr.isPlayer(url) -> deovrKey
+                isWebPage(url) -> "W:" + webVideoId(url!!)
+                else -> null
+            }
+        }
+        else -> null
+    }
+
+    private fun webVideoId(url: String): String {
+        val u = Uri.parse(url)
+        val v = if (u.host?.endsWith("youtube.com") == true) try { u.getQueryParameter("v") } catch (e: Exception) { null } else null
+        return if (v != null) "youtube:$v" else url.substringBefore('#')
+    }
+
+    private fun videoRecord(): org.json.JSONObject? = if (perVideoOn()) videoKey()?.let { adjAll.optJSONObject(it) } else null
+
+    private fun editRecord(f: (org.json.JSONObject) -> Unit) {
+        val k = videoKey() ?: return
+        val o = adjAll.optJSONObject(k) ?: org.json.JSONObject()
+        f(o)
+        o.put("t", System.currentTimeMillis())
+        adjAll.put(k, o)
+        while (adjAll.length() > MAX_ADJ) adjAll.remove(adjAll.keys().asSequence().minByOrNull { adjAll.optJSONObject(it)?.optLong("t") ?: 0L } ?: break)
+        prefs.edit().putString("vadj", adjAll.toString()).apply()
+    }
+
+    /** 從面板選模式:記在這部影片;平面 / 電影院是看一般影片的習慣,也當成之後的預設 */
+    private fun chooseMode(m: Int) {
+        val per = perVideoOn() && videoKey() != null
+        if (per) editRecord { it.put("mode", m) }
+        modeDoneKey = videoKey()   // 自己選了,不要再自動判斷蓋掉
+        if (!per || m == VrRenderer.MODE_2D || m == VrRenderer.MODE_CURVE) prefs.edit().putInt("mode", m).apply()
+        setMode(m)
+    }
+
+    /** 換影片了:有記錄就用記錄的模式,沒有就自動判斷;並套用這部影片的調整 */
+    private fun applyVideoMode(p: WebPresentation) {
+        val key = videoKey()
+        val saved = videoRecord()?.optInt("mode", -1) ?: -1
+        if (saved in VrMenu.MODE_NAMES.indices) {
+            modeDoneKey = key
+            setMode(saved)
+            renderer.viewAngle = if (DeoVr.isPlayer(p.currentUrl)) deovrAngle else localFormat()?.angle ?: 0f
+        } else {
+            // 還找不到影片時會重試:設定只在換影片時套用一次(重套會讓近景保護、偽 3D 重新開始,畫面閃一下)
+            if (key != tryKey) { tryKey = key; tryCount = 0; applySettings() }
+            if (++tryCount > 10) modeDoneKey = key   // 影片在別的框架裡、讀不到大小:不再一直問網頁
+            else detectByAspect(p)
+        }
+    }
+    private var tryKey: String? = null
+    private var tryCount = 0
+
+    /** 我的影片:清單讀到的格式(檔案標記 / 檔名 / 畫面) */
+    private fun localFormat(): VideoFormat.Result? {
+        if (screen != SCREEN_VIDEO) return null
+        val u = curLocal?.first ?: return null
+        val a = try { org.json.JSONObject(prefs.getString("vmeta", "{}") ?: "{}").optJSONArray(u) } catch (e: Exception) { null } ?: return null
+        val m = a.optInt(3, -1)
+        return if (m >= 0) VideoFormat.Result(m, a.optDouble(4, 0.0).toFloat()) else null
+    }
 
     /** 套用目前功能 / 模式自己存的設定 */
     private fun applySettings() {
@@ -1348,7 +1466,6 @@ class MainActivity : Activity(), SensorEventListener {
         refreshCropSoon()
         renderer.mode = m
         menu.mode = m
-        prefs.edit().putInt("mode", m).apply()
         applySettings()
         updateCompanion()
     }
@@ -1363,13 +1480,16 @@ class MainActivity : Activity(), SensorEventListener {
         }
         val st = list.getOrNull(i) ?: return
         val v = (settingValue(st) + dir * st.step).coerceIn(st.min, st.max)
-        prefs.edit().putFloat(prefKey(st), v).apply()
+        if (isPerVideo(st)) editRecord { it.put(prefKey(st), (v - baseValue(st)).toDouble()) }
+        else prefs.edit().putFloat(prefKey(st), v).apply()
         st.apply(v)
         redraw()
     }
 
     private fun refreshSettingRows() {
         val rows = currentSettings().map { it.name to it.show(settingValue(it)) }
+        menu.settingsNote = currentSettings().filter { isPerVideo(it) }.joinToString("、") { it.name }
+            .let { if (it.isEmpty()) "" else "$it:只改這部影片,會記住" }
         menu.settingRows = if (screen == SCREEN_FLIGHT) rows else rows + ("速度" to "${speeds[speedIndex]}x")
     }
 
@@ -2040,6 +2160,14 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
+                // VR 中換了影片(或從網頁回到影片):套用那部影片記住的模式和調整,沒有就自動判斷
+                if (vrMode && !calibrating && !webCursor && screen != SCREEN_FLIGHT) {
+                    val k = videoKey()
+                    if (k != null && k != modeDoneKey && SystemClock.uptimeMillis() - lastModeTry >= 1500) {
+                        lastModeTry = SystemClock.uptimeMillis()
+                        applyVideoMode(p)
+                    }
+                }
                 if (vrMode && !calibrating) autoAdjust(p)
                 if (vrMode && webCursor && !menuOpen) p.scrollTop { y -> lastScrollY = y }   // 工具列:要知道網頁是否在最上面
                 val now = SystemClock.uptimeMillis()
@@ -2088,6 +2216,7 @@ class MainActivity : Activity(), SensorEventListener {
     // ---------------- 模式切換 ----------------
 
     private var pendingVr = false
+    private var lastModeTry = 0L
     private var pausedForRotate = false   // 直式進 VR:轉橫式前暫停了影片
     private var skipRotate = false
     @Volatile private var resumeAfterCenter = false   // 進 VR 時暫停的影片,置中倒數完再繼續
@@ -2119,6 +2248,7 @@ class MainActivity : Activity(), SensorEventListener {
             renderer.calib = false
             renderer.calibFrame = false
             renderer.releaseCalib()
+            renderer.distortion2 = prefs.getFloat("k2", 0f)   // 不在模式設定裡,自己恢復
             handler.post { applySettings() }
         }
         endShown = false
@@ -2142,6 +2272,8 @@ class MainActivity : Activity(), SensorEventListener {
         menu.infoText = null
         reverseLandscape = displayRotation() == Surface.ROTATION_270
         needLevelRef = true
+        needBase = true
+        centerDown = 0f
         recenterAt = 0L
         renderer.showHud = false
         hideKeyboard()
@@ -2189,8 +2321,9 @@ class MainActivity : Activity(), SensorEventListener {
         }
         // YouTube 的 360 / VR180 影片 → 環顧(轉頭控制 YouTube 看的方向)
         // 先在背景直接問 YouTube 這部影片的格式(最準);問不到再從網頁裡判斷
-        val url = p.currentUrl
-        detectByAspect(p)
+        modeDoneKey = null
+        tryKey = null
+        applyVideoMode(p)
         // YouTube 的 VR 影片:App 裡只能平面看,提醒按全螢幕會改用 YouTube App
         if (screen == SCREEN_WEB && ytVrVideo) handler.postDelayed({
             if (vrMode) showMessage("VR 影片", "退出 VR 後按全螢幕,改用 YouTube App", 3500)
@@ -2321,19 +2454,27 @@ class MainActivity : Activity(), SensorEventListener {
     private fun detectByAspect(p: WebPresentation) {
         // DeoVR 影片:網站有寫格式(魚眼和 VR180 比例一樣,不能用比例猜)
         if (DeoVr.isPlayer(p.currentUrl) && deovrMode >= 0) {
+            modeDoneKey = videoKey()
             if (renderer.mode != deovrMode) setMode(deovrMode)
             renderer.viewAngle = deovrAngle
             return
         }
+        val key = videoKey()
+        val local = localFormat()
+        if (local != null) {
+            modeDoneKey = key
+            if (local.mode != renderer.mode) setMode(local.mode)
+            renderer.viewAngle = local.angle
+            return
+        }
         p.videoSize { w, h ->
-            if (w <= 0 || h <= 0) return@videoSize
-            val r = w.toFloat() / h
-            val m = when {
-                r in 1.85f..2.15f -> VrRenderer.MODE_VR180
-                r in 0.9f..1.1f -> VrRenderer.MODE_TB360
-                VrRenderer.isSphere(renderer.mode) || renderer.mode == VrRenderer.MODE_YT -> VrRenderer.MODE_2D
-                else -> renderer.mode
-            }
+            if (w <= 0 || h <= 0 || videoKey() != key || modeDoneKey == key && key != null) return@videoSize
+            modeDoneKey = key
+            renderer.viewAngle = 0f
+            // 看不出來的(一般 16:9):用平常看影片的模式(上次自己選的 2D / 電影院;沒開「每部影片記住」時也包括左右3D)
+            val usual = prefs.getInt("mode", VrRenderer.MODE_2D)
+            val ok = usual == VrRenderer.MODE_2D || usual == VrRenderer.MODE_CURVE || (usual == VrRenderer.MODE_SBS && !perVideoOn())
+            val m = VideoFormat.fromRatio(w.toFloat() / h)?.mode ?: if (ok) usual else VrRenderer.MODE_2D
             if (m != renderer.mode) setMode(m)
         }
     }
@@ -2671,6 +2812,11 @@ class MainActivity : Activity(), SensorEventListener {
             refR[0] = r0; refR[1] = r1; refR[2] = r2
             refU[0] = u0; refU[1] = u1; refU[2] = u2
             refF[0] = f0; refF[1] = f1; refF[2] = f2
+            if (needBase) {
+                needBase = false
+                baseU[0] = u0; baseU[1] = u1; baseU[2] = u2
+                centerDown = 0f
+            } else centerDown = -asin(dot(baseU, f0, f1, f2).coerceIn(-1f, 1f))
             recenter = false
             recenterAt = 0L
             renderer.showHud = false
@@ -2737,8 +2883,11 @@ class MainActivity : Activity(), SensorEventListener {
         val tilt = if (lying) -down else down
         val sphere = VrRenderer.isSphere(renderer.mode)
         val yt = renderer.mode == VrRenderer.MODE_YT
-        val openAt = if (!lying) SIT_OPEN else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
-        val closeAt = if (!lying) SIT_CLOSE else if (yt) LIE_CLOSE_YT else if (sphere) LIE_CLOSE else LIE_CLOSE_FLAT
+        val openBase = if (!lying) (if (yt) SIT_OPEN_YT else SIT_OPEN) else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
+        // 看影片時往上 / 往下重新置中過:面板留在原來的方位,不會跟著越移越遠
+        val moved = (if (lying) -centerDown else centerDown).coerceAtLeast(0f)
+        val openAt = (openBase - moved).coerceAtLeast(minOf(OPEN_MIN, openBase))
+        val closeAt = openAt * CLOSE_RATIO
         // 遙控器小顆按鈕叫出的面板:不用低頭,紅點以叫出時的頭為中心;
         // 頭轉離面板(紅點超出面板一段)0.5 秒就自動收起
         if (menuOpen && menuByButton) {
@@ -2845,6 +2994,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun startWebCursor() {
         webCursor = true
+        modeDoneKey = null   // 回到影片時重新套用那部影片的模式
+        tryKey = null
         webZoom = 1f
         renderer.zoom = webZoom
         renderer.panX = 0f
@@ -2934,6 +3085,9 @@ class MainActivity : Activity(), SensorEventListener {
                 deovrPageUrl = backUrl
                 deovrMode = mode
                 deovrAngle = info.viewAngle.toFloat()
+                // 影片檔網址每次不同:用影片網頁的網址當記號,從清單 / JSON 來的用片名
+                deovrKey = "D:" + (if (DeoVr.isVideoPage(backUrl)) backUrl else info.title)
+                modeDoneKey = videoKey()   // 新網頁載入前不要動模式
                 stopWebCursor()
                 endShown = false
                 p.loadUrl(DeoVr.playerUrl(src, info.title))
@@ -3293,6 +3447,8 @@ class MainActivity : Activity(), SensorEventListener {
             VrMenu.BTN_POSTURE -> {
                 VrMenu.lying = !VrMenu.lying
                 prefs.edit().putBoolean("lying", VrMenu.lying).apply()
+                needBase = true
+                centerDown = 0f
                 startRecenterCountdown()
                 setMenu(false)
                 return
@@ -3365,7 +3521,7 @@ class MainActivity : Activity(), SensorEventListener {
                     refreshSettingRows()
                 }
                 target >= VrMenu.OPTION && menu.popup == VrMenu.BTN_MODE -> {
-                    setMode(VrMenu.MODE_ORDER[target - VrMenu.OPTION])   // 套用這個模式自己的設定
+                    chooseMode(VrMenu.MODE_ORDER[target - VrMenu.OPTION])   // 套用這個模式自己的設定
                     menu.popup = VrMenu.NONE
                 }
             }
@@ -3542,6 +3698,7 @@ class MainActivity : Activity(), SensorEventListener {
         CalValue("中間空隙", 0f, 0.2f, "%.3f"),
         CalValue("畫面大小", 1f, 2.5f, "%.2f倍"),
         CalValue("VR視野", 60f, 130f, "%.0f度"),
+        CalValue("邊緣校正", -0.3f, 0.6f, "%+.2f"),
     )
 
     /** 可以調整的步驟(第 1 步起):調哪一個數值、說明、最快每秒變多少;pitch = 用抬頭 / 低頭調(不是左右轉) */
@@ -3554,7 +3711,8 @@ class MainActivity : Activity(), SensorEventListener {
             "頭往左或往右轉一點來調整,調好拍兩下")),
         // 比較間距(STEP_PICK):不用轉頭調,幾個間距輪流顯示,看到最舒服的那個拍兩下(pickChoose)
         CalItem("左右間距比較(兩眼)", 0, "", 0f),
-        CalItem("鏡片校正", 1, "格子線都是直的(不凸也不凹)", 0.12f),
+        CalItem("鏡片校正(中間)", 1, "中間的格子線都是直的(不凸也不凹)", 0.12f),
+        CalItem("鏡片校正(邊緣)", 5, "四周邊緣的格子線也是直的", 0.12f),
         CalItem("中間空隙", 2, "", 0.03f, listOf(
             "左眼是藍色、右眼是橘色",
             "閉上右眼,用左眼看靠鼻子那一側",
@@ -3571,7 +3729,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var calBaseAz = 0f       // 這一步開始時的面向(頭往左右轉多少,以此為準)
     private var calLastAt = 0L
     private var calLastDraw = 0L
-    private val calVal = FloatArray(5)
+    private val calVal = FloatArray(6)
 
     /** 鏡片中心距離(公釐)→ 左右間距:兩眼畫面中心的距離 = 鏡片距離 */
     private fun ipdForLens(mm: Float): Float {
@@ -3617,6 +3775,7 @@ class MainActivity : Activity(), SensorEventListener {
         calVal[2] = prefs.getFloat("gapFlat", 0.1f)
         calVal[3] = prefs.getFloat("zoom", 1.4f)
         calVal[4] = prefs.getFloat("fov", 90f)
+        calVal[5] = prefs.getFloat("k2", 0f)
         for (i in calVal.indices) calVal[i] = calVal[i].coerceIn(calValues[i].min, calValues[i].max)
         calibrating = true
         calStep = CalibArt.STEP_INTRO
@@ -3638,6 +3797,7 @@ class MainActivity : Activity(), SensorEventListener {
             for (k in prefs.all.keys) if (own.matches(k)) e.remove(k)
             e.putFloat("ipd2", calVal[0])
                 .putFloat("k", calVal[1])
+                .putFloat("k2", calVal[5])
                 .putFloat("gapFlat", calVal[2])
                 .putFloat("gapSphere", calVal[2])
                 .putFloat("zoom", calVal[3])
@@ -3651,6 +3811,7 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.calibSphere = false
         renderer.calibLine = false
         renderer.releaseCalib()
+        renderer.distortion2 = prefs.getFloat("k2", 0f)
         if (vrMode) setVr(false)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         applySettings()
@@ -3662,6 +3823,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun applyCalib() {
         renderer.ipd = calVal[0]
         renderer.distortion = calVal[1]
+        renderer.distortion2 = calVal[5]
         renderer.gap = calVal[2]
         renderer.zoom = calVal[3]
         renderer.fovDeg = calVal[4]
@@ -3801,7 +3963,7 @@ class MainActivity : Activity(), SensorEventListener {
                 value = when (pickPhase) { 0 -> "1"; 1 -> "2"; else -> "一樣" }
             }
             CalibArt.STEP_DONE -> lines = listOf("檢測完成") +
-                    (0..3).map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
+                    listOf(0, 1, 5, 2, 3).map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
                     listOf("拍盒子兩下儲存")
             else -> {
                 val item = calItems[step - 1]

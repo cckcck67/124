@@ -36,7 +36,7 @@ object Hud {
     const val SP_TITLE = 22f      // 頁面標題、大列表的名稱
     const val SP_BODY = 19f       // 設定列名稱、清單項目
     const val SP_SUB = 16f        // 說明、目前的值、卡片副標
-    // VR 面板(面板點陣圖 1280×432 的像素;面板約佔單眼畫面 60% 寬,38 ≈ 透過鏡片 1.6~1.7 度)
+    // VR 面板(面板點陣圖 1280×544 的像素;面板約佔單眼畫面 60% 寬,38 ≈ 透過鏡片 1.6~1.7 度)
     const val VR_TEXT = 38f       // 按鈕字、設定名稱 / 數值
     const val VR_INFO = 36f       // 資訊列主要文字
     const val VR_INFO_SMALL = 30f // 資訊列次要文字(模式、音量)

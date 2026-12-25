@@ -39,9 +39,10 @@ class VrRenderer(
         const val MODE_YT = 4        // 環顧:網頁(YouTube VR 影片、空中遊覽)依頭的方向轉好單眼畫面,兩眼看同一張
         const val MODE_CURVE = 5     // 2D曲面:2D 影片貼在圍著自己的弧形巨幕上
         const val MODE_FISHEYE = 6   // 左右3D 魚眼影片(每隻眼一個圓形畫面,180~220 度)
+        const val MODE_360 = 7       // 單眼 360:整張攤平圖,兩眼看同一張(沒有立體)
 
         /** 需要依頭部方向顯示的球面模式 */
-        fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360 || m == MODE_FISHEYE
+        fun isSphere(m: Int) = m == MODE_VR180 || m == MODE_TB360 || m == MODE_FISHEYE || m == MODE_360
         /** 左右兩個半球(VR180、魚眼):左右切開、可以自動對齊 */
         fun isHalfSphere(m: Int) = m == MODE_VR180 || m == MODE_FISHEYE
 
@@ -96,14 +97,15 @@ class VrRenderer(
             precision mediump float;
             uniform SAMPLER uTex;
             uniform mat4 uSt;
-            uniform float uK;
+            uniform vec2 uK;
             uniform vec4 uSrc;
             uniform sampler2D uDepth;
             uniform float uShift;
             varying vec2 vUv;
             void main() {
                 vec2 c = vUv - 0.5;
-                vec2 uv = 0.5 + c * (1.0 + uK * dot(c, c));
+                float s2 = dot(c, c);
+                vec2 uv = 0.5 + c * (1.0 + (uK.x + uK.y * s2) * s2);
                 if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
                     gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
@@ -138,7 +140,7 @@ class VrRenderer(
             uniform mat4 uSt;
             uniform mat3 uHead;
             uniform vec2 uTan;
-            uniform float uK;
+            uniform vec2 uK;
             uniform vec4 uSrc;
             uniform float uLon;
             uniform float uYaw;
@@ -213,7 +215,8 @@ class VrRenderer(
             vec4 look(vec2 p) { return uEnh > 0.0 ? enhance(p) : SAMPLE(p); }
             void main() {
                 vec2 c = vUv * 2.0 - 1.0;
-                c *= 1.0 + uK * dot(c, c) * 0.25;
+                float s2 = dot(c, c) * 0.25;
+                c *= 1.0 + (uK.x + uK.y * s2) * s2;
                 vec3 d = uHead * vec3(c.x * uTan.x, c.y * uTan.y, 1.0);
                 if (uFish > 0.0) {
                     // 等距魚眼:離正前方的角度 = 離圓心的距離
@@ -258,7 +261,7 @@ class VrRenderer(
             uniform mat4 uSt;
             uniform mat3 uHead;
             uniform vec2 uTan;
-            uniform float uK;
+            uniform vec2 uK;
             uniform vec4 uSrc;
             uniform float uArc;
             uniform float uH;
@@ -284,7 +287,8 @@ class VrRenderer(
             }
             void main() {
                 vec2 c = vUv * 2.0 - 1.0;
-                c *= 1.0 + uK * dot(c, c) * 0.25;
+                float s2 = dot(c, c) * 0.25;
+                c *= 1.0 + (uK.x + uK.y * s2) * s2;
                 vec3 d = uHead * vec3(c.x * uTan.x, c.y * uTan.y, 1.0);
                 // 她坐得很近:左右眼看到的位置差一點(左眼偏右、右眼偏左),看起來比螢幕近
                 vec4 comp = companion(uHead * vec3((c.x + uCompShift) * uTan.x, c.y * uTan.y, 1.0));
@@ -324,7 +328,7 @@ class VrRenderer(
         private const val OVERLAY_FS = """
             precision mediump float;
             uniform sampler2D uPanel;
-            uniform float uK;
+            uniform vec2 uK;
             uniform vec4 uRect;
             uniform float uShowPanel;
             uniform vec2 uCursor;
@@ -336,7 +340,8 @@ class VrRenderer(
             varying vec2 vUv;
             void main() {
                 vec2 c = vUv - 0.5;
-                vec2 uv = 0.5 + c * (1.0 + uK * dot(c, c));
+                float s2 = dot(c, c);
+                vec2 uv = 0.5 + c * (1.0 + (uK.x + uK.y * s2) * s2);
                 vec4 col = vec4(0.0);
                 if (uShowHud > 0.5 && uv.x >= uHudRect.x && uv.x <= uHudRect.z && uv.y >= uHudRect.y && uv.y <= uHudRect.w) {
                     vec2 p = (uv - uHudRect.xy) / (uHudRect.zw - uHudRect.xy);
@@ -362,7 +367,8 @@ class VrRenderer(
     @Volatile var mode = MODE_2D
     @Volatile var ipd = 0f          // 左右間距偏移(佔單眼寬度比例,負 = 往中間靠)
     @Volatile var zoom = 1.4f       // 平面模式畫面放大倍率(超出單眼範圍的部分裁掉,填滿視野)
-    @Volatile var distortion = 0.15f // 桶形校正強度
+    @Volatile var distortion = 0.15f // 桶形校正強度(k1)
+    @Volatile var distortion2 = 0f   // 第二項(k2,Cardboard 鏡片模型):主要影響邊緣,0 = 和以前一樣
     // 曲面巨幕(2D曲面模式;左右3D 設定弧度時也用)
     @Volatile var curve = 0f        // 螢幕的弧度(度);左右3D 為 0 = 一般平面畫面(跟著頭)
     @Volatile var curveSize = 1.4f  // 畫面大小:1.4 = 站在圓心,越大越靠近螢幕
@@ -973,7 +979,7 @@ class VrRenderer(
                 // 不知道視角時:VR180 = 180 度,魚眼最常見的是 190 度
                 val deg = if (viewAngle > 0f) viewAngle else if (m == MODE_FISHEYE) 190f else 180f
                 val ang = Math.toRadians(deg.coerceIn(90f, 270f).toDouble())
-                val lon = if (m == MODE_TB360) 0.5 / Math.PI else 1.0 / ang
+                val lon = if (m == MODE_TB360 || m == MODE_360) 0.5 / Math.PI else 1.0 / ang
                 // VR180 / 魚眼依影片自動對齊:左眼往左、右眼往右各轉一半,讓遠方景物左右重合
                 val yaw = if (isHalfSphere(m)) side * autoIpd * 0.5f else 0f
                 val fish = if (m == MODE_FISHEYE) (ang / 2).toFloat() else 0f
@@ -989,7 +995,7 @@ class VrRenderer(
                     (cx - r[2] * z / 2f - px).toInt(), (vy - r[3] * z / 2f).toInt(),
                     (r[2] * z).toInt(), (r[3] * z).toInt()
                 )
-                drawVideo(distortion, 0f, sx, sy, ox, oy, side * p3Shift)
+                drawVideo(distortion, 0f, sx, sy, ox, oy, side * p3Shift, distortion2)
             }
             // 控制面板與游標不放大、不移動,確保完整看得到;
             // 面板距離:左眼往右、右眼往左移 = 面板看起來較近
@@ -1010,13 +1016,13 @@ class VrRenderer(
         GLES20.glEnableVertexAttribArray(uv)
     }
 
-    private fun drawVideo(k: Float, tiltRad: Float, sx: Float, sy: Float, ox: Float, oy: Float, shift: Float = 0f) {
+    private fun drawVideo(k: Float, tiltRad: Float, sx: Float, sy: Float, ox: Float, oy: Float, shift: Float = 0f, k2: Float = 0f) {
         val p = flatProg[if (useMip) 1 else 0]
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
         bindVideoTexture(p)
         bindPseudo(p, shift)
-        GLES20.glUniform1f(p.uK, k)
+        GLES20.glUniform2f(p.uK, k, k2)
         GLES20.glUniform1f(p.uTilt, tiltRad)
         GLES20.glUniform4f(p.uSrc, sx, sy, ox, oy)
         bindQuad(p.aPos, p.aUv)
@@ -1029,7 +1035,7 @@ class VrRenderer(
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glUseProgram(p.id)
         bindVideoTexture(p)
-        GLES20.glUniform1f(p.uK, distortion)
+        GLES20.glUniform2f(p.uK, distortion, distortion2)
         GLES20.glUniformMatrix3fv(p.uHead, 1, false, head, 0)
         val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
         GLES20.glUniform2f(p.uTan, tx, tx / aspect)
@@ -1069,7 +1075,7 @@ class VrRenderer(
         GLES20.glUseProgram(p.id)
         bindVideoTexture(p)
         bindPseudo(p, shift)
-        GLES20.glUniform1f(p.uK, distortion)
+        GLES20.glUniform2f(p.uK, distortion, distortion2)
         GLES20.glUniformMatrix3fv(p.uHead, 1, false, head, 0)
         val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
         GLES20.glUniform2f(p.uTan, tx, tx / aspect)
@@ -1369,7 +1375,7 @@ class VrRenderer(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calibTex)
         GLES20.glUniform1i(p.uTex, 4)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1f(p.uK, distortion)
+        GLES20.glUniform2f(p.uK, distortion, distortion2)
         GLES20.glUniformMatrix3fv(p.uHead, 1, false, head, 0)
         val tx = tan(Math.toRadians(fovDeg / 2.0)).toFloat()
         GLES20.glUniform2f(p.uTan, tx, tx / aspect)
@@ -1393,7 +1399,7 @@ class VrRenderer(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, calibTex)
         GLES20.glUniform1i(p.uTex, 4)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1f(p.uK, distortion)
+        GLES20.glUniform2f(p.uK, distortion, distortion2)
         GLES20.glUniform1f(p.uTilt, 0f)
         // 點陣圖第一列在材質 y = 0(畫面下方),上下翻過來;左眼取左半、右眼取右半
         GLES20.glUniform4f(p.uSrc, 0.5f, -1f, if (eye == 0) 0f else 0.5f, 1f)
@@ -1412,7 +1418,7 @@ class VrRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, panelTex)
         GLES20.glUniform1i(oPanel, 1)
-        GLES20.glUniform1f(oK, distortion)
+        GLES20.glUniform2f(oK, distortion, distortion2)
         // 著色器座標 y 向上
         GLES20.glUniform4f(oRect, VrMenu.X0, 1f - VrMenu.Y1, VrMenu.X1, 1f - VrMenu.Y0)
         GLES20.glUniform1f(oShowPanel, if (panel) 1f else 0f)

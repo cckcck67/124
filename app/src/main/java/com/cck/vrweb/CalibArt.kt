@@ -13,9 +13,10 @@ object CalibArt {
     const val STEP_SYM = 1      // 左右間距確認:只給左眼看格子,左右對稱 = 畫面中心對準鏡片中心
     const val STEP_PICK = 2     // 左右間距比較:兩眼看同一張格子圖,幾個間距輪流顯示,選看起來最舒服的
     const val STEP_LENS = 3
-    const val STEP_GAP = 4
-    const val STEP_FRAME = 5
-    const val STEP_DONE = 6
+    const val STEP_EDGE = 4     // 鏡片校正(邊緣):和 STEP_LENS 同一張格子圖
+    const val STEP_GAP = 5
+    const val STEP_FRAME = 6
+    const val STEP_DONE = 7
     const val STEP_FOV = 99     // VR視野(一排一樣大的圓):看不出差別,目前不在流程裡
 
     const val HALF = 1024
@@ -81,7 +82,7 @@ object CalibArt {
                 fill.color = 0xFFFF4040.toInt()
                 for (lon in -80..80 step 20) c.drawCircle(C + lon * px, C, 6f * px, fill)
             }
-            STEP_LENS, STEP_PICK -> {
+            STEP_LENS, STEP_EDGE, STEP_PICK -> {
                 // 整面格子線:鏡片校正對了,線都是直的(比較間距那步兩眼都看這張,位置一樣 = 在很遠的地方)
                 line.color = Hud.TEXT
                 line.strokeWidth = 3f
