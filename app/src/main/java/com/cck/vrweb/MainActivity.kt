@@ -82,6 +82,8 @@ class MainActivity : Activity(), SensorEventListener {
         const val WEB_PITCH_RANGE = 0.6f   //             上下約 ±17 度走完整個高(低頭 50 度才會叫出面板)
         const val WEB_BAR_HOLD_MS = 1500L  // VR 網頁:網頁在最上面時紅點停在上緣多久叫出工具列
         const val BT_HID_HOST = 4          // BluetoothProfile.HID_HOST(系統隱藏的常數):藍牙鍵盤、拍照遙控器這類
+        const val LENS_MIN = -0.6f         // 鏡片校正範圍(再小畫面角落會摺回來)
+        const val LENS_MAX = 1.5f
         const val MAX_ADJ = 300            // 最多記住幾部影片的調整
         const val PICK_SHOW_MS = 2500L     // VR 檢測「左右間距比較」:每個選項顯示多久
         const val PICK_ROUNDS = 5          //             比幾輪(每輪差距減半)
@@ -102,10 +104,9 @@ class MainActivity : Activity(), SensorEventListener {
         // 叫出面板的角度(弧度,相對於正前方)
         const val SIT_OPEN = 0.611f      // 坐姿:低頭約 35 度打開(原本 50 度,使用者要靠中間一點)
         const val SIT_OPEN_YT = 0.785f   // 坐姿(空中遊覽):約 45 度(會低頭看地面,不要誤開)
-        const val LIE_OPEN = 0.349f      // 躺平(VR180 / 360):抬頭約 20 度打開
-        const val LIE_OPEN_FLAT = 0.297f // 躺平(2D / 左右3D):抬頭約 17 度打開
-        const val LIE_OPEN_YT = 0.489f   // 躺平(空中遊覽):抬頭約 28 度打開(抬頭看上方時不會誤開)
-        const val OPEN_MIN = 0.244f      // 往面板方向置中過:扣掉已經移過去的角度,最少約 14 度
+        const val LIE_OPEN = 0.471f      // 躺平:抬頭約 27 度打開(使用者:20 度太低)
+        const val LIE_OPEN_YT = 0.489f   // 躺平(空中遊覽):抬頭約 28 度打開
+        const val OPEN_MIN = 0.314f      // 往面板方向置中過:扣掉已經移過去的角度,最少約 18 度
         const val CLOSE_RATIO = 0.7f     // 回到打開角度的 7 成以內就關閉
         const val MENU_Y_RANGE = 0.44f   // 面板一端到另一端 = 頭轉約 25 度
         const val OPEN_GRACE_MS = 500L   // 面板剛打開的這段時間不觸發任何按鈕
@@ -177,6 +178,11 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var needBase = true
     private val baseU = FloatArray(3)
     @Volatile private var centerDown = 0f
+    // 遙控器小顆立刻置中:記住置中前的方向,發現是按住時還原
+    @Volatile private var keepRef = false
+    @Volatile private var undoRecenter = false
+    private var oldRefOk = false
+    private val oldRef = FloatArray(10)
     @Volatile private var recenter = false
     @Volatile private var recenterAt = 0L
     @Volatile private var lastAz = 0f
@@ -614,7 +620,7 @@ class MainActivity : Activity(), SensorEventListener {
                 showSettings()
             }
             child("每部影片記住調整", if (perVideoOn()) "開" else "關",
-                "模式、左右間距、VR視野、畫面大小;關掉後調整會套用到全部影片") {
+                "模式、左右間距、VR視野、畫面大小、鏡片校正;關掉後調整會套用到全部影片") {
                 prefs.edit().putBoolean("perVideo", !perVideoOn()).apply()
                 showSettings()
             }
@@ -1252,8 +1258,11 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     // 鏡片校正(桶形):依 VR 盒子的鏡片調整,所有模式共用一個值(存在 "k")
+    // 面板上調的只記在這部影片(isPerVideo:使用者拿來修正上下變形的影片);盒子本身的值由 VR 檢測決定。
+    // 顯示成整數(0.15 → +15);負數 = 往反方向彎
+    private fun lensText(v: Float) = "%+d".format((v * 100).roundToInt())
     private val lensSetting by lazy {
-        Setting("lens", "鏡片校正", 0.05f, 0f, 0.6f, "%.2f", { prefs.getFloat("k", 0.15f) }) { renderer.distortion = it; redraw() }
+        Setting("lens", "鏡片校正", 0.05f, LENS_MIN, LENS_MAX, "%.2f", { prefs.getFloat("k", 0.15f) }, ::lensText) { renderer.distortion = it; redraw() }
     }
 
     private val flatSettings by lazy { listOf(
@@ -1368,8 +1377,8 @@ class MainActivity : Activity(), SensorEventListener {
 
     // ---------------- 每部影片記住自己的調整 ----------------
     // prefs vadj = {影片: {mode: 自己選的模式, m2_ipd: 和預設差多少, t: 最後改的時間}},最多 MAX_ADJ 部。
-    // 只記左右間距、VR視野、畫面大小(跟影片拍法有關);存「和預設的差」,重新做 VR 檢測後仍然適用。
-    // 鏡片、空隙、面板距離等是盒子的特性,所有影片共用
+    // 只記左右間距、VR視野、畫面大小、鏡片校正(跟影片拍法有關);存「和預設的差」,重新做 VR 檢測後仍然適用。
+    // 空隙、面板距離等是盒子的特性,所有影片共用
     private val adjAll: org.json.JSONObject by lazy {
         try { org.json.JSONObject(prefs.getString("vadj", "{}") ?: "{}") } catch (e: Exception) { org.json.JSONObject() }
     }
@@ -1378,7 +1387,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun perVideoOn() = prefs.getBoolean("perVideo", true)
 
-    private fun isPerVideo(st: Setting) = perVideoOn() && (st.key == "ipd" || st.key == "fov" || st.key == "zoom") && videoKey() != null
+    private fun isPerVideo(st: Setting) = perVideoOn() && (st.key == "ipd" || st.key == "fov" || st.key == "zoom" || st.key == "lens") && videoKey() != null
 
     /** 目前影片的記號;不是在看影片時 null */
     private fun videoKey(): String? = when (screen) {
@@ -2593,7 +2602,8 @@ class MainActivity : Activity(), SensorEventListener {
     // 對手機來說是藍牙鍵盤:大顆(iOS)多半送「音量+」,小顆(Android)多半送 Enter(也有送音量+的)。
     // VR 中(2.0.194 使用者重新指定):大顆按一下 = 拍盒子兩下(點選 / 播放暫停),大顆按住(遙控器會一直連點)= 一直快轉;
     // 小顆按一下 = 置中,小顆按住 = 叫出 / 收起面板(頭轉離面板就自動收起)。
-    // 按一下要等 0.3 秒看是不是按住。先大後小、小顆按住跟小慧說話 2.0.194 拿掉(不好辨別)。
+    // 按下去立刻動作,不等(使用者:反應慢);接著 0.3 秒內又連兩下 = 其實是按住 → 把剛才的動作還原,再做按住的動作。
+    // 先大後小、小顆按住跟小慧說話 2.0.194 拿掉(不好辨別)。
     // 兩顆送的一樣:按一下點選、兩下面板、三下置中。
     // 只攔遙控器;手機自己的音量鍵照常。小米 9 上這種遙控器 InputDevice.isExternal 是 false(使用者回報),
     // 所以看裝置名稱:手機本身的按鍵叫 gpio-keys / qpnp_pon 這類,設定時記下遙控器的名稱(prefs remoteName)
@@ -2607,11 +2617,32 @@ class MainActivity : Activity(), SensorEventListener {
     private var remoteHoldKey = 0         // 按住連點中的鍵(0 = 沒有)
     private var remoteHoldLast = 0L
     private var remoteFfAt = 0L
-    private var remoteSawRepeat = false   // 這次按住有送重複的「按下」(一般鍵盤按住);放開那一下就不算
     private val remoteFlush = Runnable { flushRemote() }
     private val remoteHoldEnd = Runnable { remoteHoldKey = 0 }
 
     private fun remoteRecenter() { buzz(); startRecenterCountdown() }
+
+    private var remoteEarly = false                  // remoteSeq 的第一下已經先做了
+    private var remoteUndo: (() -> Unit)? = null     // 發現是按住時,把先做的那一下還原
+
+    /** 剛按下第一下:先做「按一下」的動作;不能先做的(面板開著按小顆、檢測中按小顆)等停下來再做 */
+    private fun remoteFirstPress(key: Int) {
+        if (key == remoteBig()) {
+            val playing = !menuOpen && !webCursor && !calibrating && (screen == SCREEN_WEB || screen == SCREEN_VIDEO)
+            val talk = renderer.showCompanion && (lastAz < -0.45f || companion.speaking || companion.listening)
+            remoteClick()
+            remoteEarly = true
+            // 播放 / 暫停可以再切回來;按面板按鈕、點網頁不能還原(按住在那裡也沒有作用)
+            remoteUndo = if (playing && !talk) ({ presentation?.togglePlay() }) else null
+        } else if (!menuOpen && !calibrating) {
+            // 按按鈕時頭已經看著正前方,不用倒數
+            buzz()
+            keepRef = true
+            recenter = true
+            remoteEarly = true
+            remoteUndo = { undoRecenter = true }
+        }
+    }
 
     /**
      * 按鍵停下來後:大顆按一下 = 點選、小顆按一下(兩下也算一下)= 置中;
@@ -2620,6 +2651,9 @@ class MainActivity : Activity(), SensorEventListener {
     private fun flushRemote() {
         val seq = ArrayList(remoteSeq)
         remoteSeq.clear()
+        val early = remoteEarly
+        remoteEarly = false
+        remoteUndo = null
         if (seq.isEmpty()) return
         val big = remoteBig(); val small = remoteSmall()
         if (big == small) {
@@ -2633,7 +2667,8 @@ class MainActivity : Activity(), SensorEventListener {
             var j = i
             while (j < seq.size && seq[j] == seq[i]) j++
             val n = j - i
-            if (seq[i] == big) repeat(n) { remoteClick() } else remoteRecenter()
+            val done = if (early && i == 0) 1 else 0   // 第一下按下去時已經做了
+            if (seq[i] == big) repeat(n - done) { remoteClick() } else if (done == 0) remoteRecenter()
             i = j
         }
     }
@@ -2651,7 +2686,7 @@ class MainActivity : Activity(), SensorEventListener {
         } else if (first) remotePanel()
     }
 
-    /** 遙控器送來「一下」(放開,或一般鍵盤按住時重複的按下) */
+    /** 遙控器送來「一下」(按下;一般鍵盤按住時重複的按下也算) */
     private fun onRemotePress(key: Int) {
         val now = SystemClock.uptimeMillis()
         val big = remoteBig(); val small = remoteSmall()
@@ -2666,11 +2701,14 @@ class MainActivity : Activity(), SensorEventListener {
         remoteHoldKey = 0
         handler.removeCallbacks(remoteFlush)
         if (big != small) {
+            if (remoteSeq.isNotEmpty() && remoteSeq.last() != key) flushRemote()   // 換另一顆:前面的先結束
+            if (remoteSeq.isEmpty()) remoteFirstPress(key)
             remoteSeq.add(key)
             // 同一顆很快連續三下以上 = 按住
             if (remoteSeq.size >= 3 && remoteSeq.takeLast(3).all { it == key }) {
                 repeat(3) { remoteSeq.removeAt(remoteSeq.size - 1) }
                 if (remoteSeq.isNotEmpty()) flushRemote()
+                else { remoteUndo?.invoke(); remoteUndo = null; remoteEarly = false }
                 remoteHoldKey = key
                 remoteHoldLast = now
                 handler.postDelayed(remoteHoldEnd, REMOTE_HOLD_GAP_MS)
@@ -2722,14 +2760,8 @@ class MainActivity : Activity(), SensorEventListener {
      * 一般鍵盤按住則是重複的「按下」。兩種都當成一下一下處理
      */
     private fun onRemoteKey(e: KeyEvent) {
-        if (e.action == KeyEvent.ACTION_DOWN) {
-            if (e.repeatCount == 0) remoteSawRepeat = false
-            else { remoteSawRepeat = true; onRemotePress(e.keyCode) }
-            return
-        }
-        if (e.action != KeyEvent.ACTION_UP) return
-        if (remoteSawRepeat) { remoteSawRepeat = false; return }
-        onRemotePress(e.keyCode)
+        // 按下就算(以前等放開才算,按久一點就慢一點);放開不用管
+        if (e.action == KeyEvent.ACTION_DOWN) onRemotePress(e.keyCode)
     }
 
     /** 等於拍盒子兩下(用按下那一刻的紅點位置) */
@@ -2806,8 +2838,22 @@ class MainActivity : Activity(), SensorEventListener {
             refF[0] = sy; refF[1] = cy; refF[2] = 0f
             needLevelRef = false
         }
+        if (undoRecenter) {   // 小顆其實是按住(叫出面板):回到置中之前
+            undoRecenter = false
+            if (oldRefOk) {
+                oldRefOk = false
+                for (i in 0..2) { refR[i] = oldRef[i]; refU[i] = oldRef[3 + i]; refF[i] = oldRef[6 + i] }
+                centerDown = oldRef[9]
+            }
+        }
         val at = recenterAt
         if (recenter || (at > 0 && SystemClock.uptimeMillis() >= at)) {
+            oldRefOk = keepRef && !needBase
+            keepRef = false
+            if (oldRefOk) {
+                for (i in 0..2) { oldRef[i] = refR[i]; oldRef[3 + i] = refU[i]; oldRef[6 + i] = refF[i] }
+                oldRef[9] = centerDown
+            }
             // 目前頭的完整方向當正前方(躺著看天花板也可以)
             refR[0] = r0; refR[1] = r1; refR[2] = r2
             refU[0] = u0; refU[1] = u1; refU[2] = u2
@@ -2881,9 +2927,8 @@ class MainActivity : Activity(), SensorEventListener {
         // ---- 控制面板:坐姿低頭打開、躺平抬頭打開,回到正前方附近就關閉 ----
         val lying = VrMenu.lying
         val tilt = if (lying) -down else down
-        val sphere = VrRenderer.isSphere(renderer.mode)
         val yt = renderer.mode == VrRenderer.MODE_YT
-        val openBase = if (!lying) (if (yt) SIT_OPEN_YT else SIT_OPEN) else if (yt) LIE_OPEN_YT else if (sphere) LIE_OPEN else LIE_OPEN_FLAT
+        val openBase = if (!lying) (if (yt) SIT_OPEN_YT else SIT_OPEN) else if (yt) LIE_OPEN_YT else LIE_OPEN
         // 看影片時往上 / 往下重新置中過:面板留在原來的方位,不會跟著越移越遠
         val moved = (if (lying) -centerDown else centerDown).coerceAtLeast(0f)
         val openAt = (openBase - moved).coerceAtLeast(minOf(OPEN_MIN, openBase))
@@ -3691,14 +3736,16 @@ class MainActivity : Activity(), SensorEventListener {
     // 量好的是「人和盒子」的設定,存成所有模式共用的預設值,各模式原本個別調過的值清掉(之後只要微調)。
 
     // 檢測的數值(calVal 的順序)
-    private class CalValue(val name: String, val min: Float, val max: Float, val format: String)
+    private class CalValue(val name: String, val min: Float, val max: Float, val format: String, val scale: Float = 1f) {
+        fun show(v: Float) = format.format(v * scale)
+    }
     private val calValues = arrayOf(
         CalValue("左右間距", -0.3f, 0.1f, "%+.3f"),
-        CalValue("鏡片校正", 0f, 0.6f, "%.2f"),
+        CalValue("鏡片校正", LENS_MIN, LENS_MAX, "%+.0f", 100f),
         CalValue("中間空隙", 0f, 0.2f, "%.3f"),
         CalValue("畫面大小", 1f, 2.5f, "%.2f倍"),
         CalValue("VR視野", 60f, 130f, "%.0f度"),
-        CalValue("邊緣校正", -0.3f, 0.6f, "%+.2f"),
+        CalValue("邊緣校正", -0.3f, 0.6f, "%+.0f", 100f),
     )
 
     /** 可以調整的步驟(第 1 步起):調哪一個數值、說明、最快每秒變多少;pitch = 用抬頭 / 低頭調(不是左右轉) */
@@ -3963,14 +4010,14 @@ class MainActivity : Activity(), SensorEventListener {
                 value = when (pickPhase) { 0 -> "1"; 1 -> "2"; else -> "一樣" }
             }
             CalibArt.STEP_DONE -> lines = listOf("檢測完成") +
-                    listOf(0, 1, 5, 2, 3).map { calValues[it].name + " " + calValues[it].format.format(calVal[it]) } +
+                    listOf(0, 1, 5, 2, 3).map { calValues[it].name + " " + calValues[it].show(calVal[it]) } +
                     listOf("拍盒子兩下儲存")
             else -> {
                 val item = calItems[step - 1]
                 lines = listOf("$step/${calItems.size} ${item.title}") +
                         (item.lines ?: listOf("頭往左或往右轉一點來調整", "調到${item.hint},拍兩下"))
                 val v = calValues[item.value]
-                value = v.format.format(calVal[item.value])
+                value = v.show(calVal[item.value])
             }
         }
         val aspect = if (step == CalibArt.STEP_FOV) 1f else if (step == CalibArt.STEP_FRAME) pageW.toFloat() / pageH.coerceAtLeast(1) else renderer.eyeAspect()
