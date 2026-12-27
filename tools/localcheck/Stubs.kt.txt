@@ -1,0 +1,14 @@
+package androidx.webkit
+import android.content.Context
+import android.net.Uri
+import android.webkit.*
+class WebViewAssetLoader private constructor() {
+    interface PathHandler { fun handle(path: String): WebResourceResponse? }
+    class AssetsPathHandler(c: Context) : PathHandler { override fun handle(path: String): WebResourceResponse? = null }
+    class Builder { fun addPathHandler(p: String, h: PathHandler) = this; fun build() = WebViewAssetLoader() }
+    fun shouldInterceptRequest(u: Uri): WebResourceResponse? = null
+}
+interface ScriptHandler { fun remove() }
+object WebViewFeature { const val DOCUMENT_START_SCRIPT = "a"; const val REQUESTED_WITH_HEADER_ALLOW_LIST = "b"; @JvmStatic fun isFeatureSupported(f: String) = true }
+object WebViewCompat { @JvmStatic fun addDocumentStartJavaScript(w: WebView, s: String, o: Set<String>): ScriptHandler = TODO() }
+object WebSettingsCompat { @JvmStatic fun setRequestedWithHeaderOriginAllowList(s: WebSettings, o: Set<String>) {} }

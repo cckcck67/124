@@ -12,7 +12,7 @@
 
 ## 2. 版本與發佈流程
 - **1.0 自用完整版**:標籤 `v1.0`,已定版,不再修改
-- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**;2026-12-19 交接時最新 **2.0.195**(之後的版本見 VERSIONS.md)
+- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**;2026-12-19 交接時最新 **2.0.195**;2026-12-27 交接時最新程式 **2.0.204**(之後的版本見 VERSIONS.md)
 - **只有 `main` 和 `claude/vr-app-generation-vxzej7` 會發佈到 Releases**(build.yml 的 `if:`);其他分支只編譯測試。曾經有別的專案分支(LINE 訂餐機器人)從舊版分出去、push 後發佈成 2.0.127,把手機蓋回舊版
 - 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push(這個分支本身就會發佈,不必開 PR;使用者沒要求不要開 PR)
   → GitHub Actions 編譯、跑啟動測試和 `tools/check_pages.py` → 發佈到 Releases 的 `latest`(VrWebPlayer.apk + version.json)
@@ -36,11 +36,13 @@
 | `app/src/main/assets/flight.html` | 空中遊覽:Google 3D 地圖飛行、地圖選點、降落街景、散步、VR 轉向邏輯 |
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
 | `PseudoDepth.kt` | 偽 3D 的景深圖(清楚 = 近、模糊 = 遠 + 下面較近),平面 2D / 電影院用 |
-| `StereoBoost.kt` | VR180 / 魚眼「立體加強」:兩眼區塊比對出真實視差,放大前後差距 |
+| `StereoBoost.kt` | VR180 / 魚眼「近景保護」:兩眼區塊比對出真實視差,把太近的部分拉回(原本的「立體加強」已刪除) |
+| `VideoFormat.kt` | 我的影片的格式判斷:檔案標記 → 檔名 → 畫面 → 比例 |
 | `StereoDepth.kt` | 左右3D / VR180 自動對齊用的最遠景物視差 |
 | `CinemaMate.kt` | 電影院陪看小慧(Gemini 對話、看畫面、語音) |
 | `DeoVr.kt` | DeoVR 網頁 / JSON / deeplink 解析,App 播放器 |
 | `OfflineVoice.kt` | 小慧的離線聲音:sherpa-onnx + Matcha 中文女聲 + vocos,第一次用時下載模型(約 130MB) |
+| `tools/localcheck/check.sh` | 雲端環境的快速檢查(編譯 + 純計算測試),見第 8 節 |
 | `tools/check_pages.py` | CI 檢查內建網頁的 JS 語法 |
 
 ## 4. 目前主要行為與參數(調整時改這些地方)
@@ -94,7 +96,7 @@
 - 使用者的遙控器:大顆 = 音量+、小顆 = Enter;一按就送出按下 + 放開(分不出按住);小米 9 上 `InputDevice.isExternal` 是 false(2.0.181 因此完全沒反應、還會調音量)→ 2.0.186 `isRemoteDevice` 改看裝置名稱:不是 `builtInKeys`(gpio / pon / qpnp / touch / fingerprint…)就算遙控器,設定時記下名稱 prefs `remoteName`
 - `dispatchKeyEvent`:VR 中、按鍵 = prefs `remoteBig`(預設音量+)/ `remoteSmall`(預設 Enter)才攔。2.0.186 還要 `isRemoteDevice`,使用者回報 VR 中小顆連按兩下 = 暫停又播放(沒攔到,Enter 跑到 onKeyDown 的 onSelect)→ 2.0.188 `isRemoteKey`:Enter / 非音量的小顆鍵一律攔;音量+ 除非裝置名稱是 `builtInKeys`(手機本身)也攔(VR 中手機在盒子裡,按不到自己的音量鍵)。不在 VR 不攔(Enter 可能讓系統叫出螢幕鍵盤)
 - (舊,2.0.190 以前)大顆一下 = `remoteClick`(= 拍盒子兩下 `onBoxDoubleTap`,用按下那一刻的紅點,立即);小顆一下 = `remotePanel`(叫出 / 收起面板;網頁紅點模式叫出網頁工具列,等 0.4 秒看有沒有第二下);**小顆連按兩下 = 置中**。兩顆送同一種:一下點選、兩下面板、三下置中(`REMOTE_TAP_MS` 400)。能真的按住的遙控器:按住 1 秒也置中
-- **2.0.194 按法(使用者重新指定)**(`onRemotePress` / `flushRemote` / `remoteHoldStep`):按鍵先放進 `remoteSeq`,停 `REMOTE_WAIT_MS` 0.3 秒才判斷;同一顆很快連三下以上 = 按住(`remoteHoldKey`,隔 0.6 秒沒新的一下算放開)。**大顆一下 = 點選、大顆按住 = 每 0.5 秒快轉 10 秒;小顆一下 = 置中、小顆按住 = 叫出 / 收起面板**。遙控器叫出的面板頭轉離面板(紅點超出面板寬 20% / 高 25%)0.5 秒自動收起(`menuOutSince`)。2.0.191 的「先大後小 = 回網頁」「小顆按住 = 小慧」使用者說不好辨別,拿掉了。一般鍵盤按住送的重複「按下」也算一下一下
+- (按法仍有效,但「停 0.3 秒才判斷」已被下面「遙控器立刻動作」取代)**2.0.194 按法(使用者重新指定)**(`onRemotePress` / `flushRemote` / `remoteHoldStep`):按鍵先放進 `remoteSeq`,停 `REMOTE_WAIT_MS` 0.3 秒才判斷;同一顆很快連三下以上 = 按住(`remoteHoldKey`,隔 0.6 秒沒新的一下算放開)。**大顆一下 = 點選、大顆按住 = 每 0.5 秒快轉 10 秒;小顆一下 = 置中、小顆按住 = 叫出 / 收起面板**。遙控器叫出的面板頭轉離面板(紅點超出面板寬 20% / 高 25%)0.5 秒自動收起(`menuOutSince`)。2.0.191 的「先大後小 = 回網頁」「小顆按住 = 小慧」使用者說不好辨別,拿掉了。一般鍵盤按住送的重複「按下」也算一下一下
 - 遙控器叫出的面板 `menuByButton`:不用低頭,紅點上下以叫出時的低頭角度 `menuTiltRef` 為中心;頭轉離面板 0.5 秒自動收起(2.0.194)
 - 設定頁的「藍牙拍照遙控器」設定 / 測試頁(`showRemoteSetup`、`keyLog`)2.0.190 拿掉(使用者:設定裡沒作用;用預設對應就正確)。程式在 commit 3c98891
 - 遙控器沒有感應器,不能追蹤位置 / 方向;用頭指、按鈕點(和 Cardboard 第二代一樣)
@@ -264,10 +266,38 @@
 - 2.0.152 DeoVR 改用 App 播放器 + 魚眼模式 → 尚未回報;測試網址 deovr.com/0skqn4(左右 190 度攤平,VR180)。魚眼數學是等距魚眼,沒有實機驗證過
 - 如果停頓還是有:下一步是 VR 中的「檢測資訊」(App 畫面卡頓、影片掉格、已載入秒數),當時提過、還沒做
 
+### 2026-12-21~27 這一輪(2.0.197~2.0.204)——新對話從這裡接
+**使用者已回報**
+- 近景保護:有作用,雙影有改善(維持預設「中」)
+- 2.0.203 躺平抬頭 20 度就叫出面板太低 → 2.0.204 改 27 度
+- 首頁「繼續觀看」多餘 → 已刪;遙控器沒開卻顯示已連線 → 2.0.202 改用系統藍牙狀態
+- 遙控器藍燈一直閃 / 反應慢:可能是電池,原本 CR2032,使用者買了 CR2025(同 3V、薄 0.7mm,可能接觸不良;建議下次買 CR2032)
+
+**已做、等使用者實測回報**
+- 2.0.204:遙控器按下立刻動作、小顆立刻置中(按住快轉 / 叫出面板還正不正常);鏡片校正 -60~+150 而且只記在這部影片;躺平 27 度
+- 2.0.203:面板兩排、靠中間、置中後不再越來越遠(會不會誤叫出、會不會擋太多);每部影片記住調整;我的影片格式判斷和「360」模式;VR 檢測的「鏡片校正(邊緣)」
+- 2.0.202:首頁遙控器狀態、我的影片接著播 / 看完從頭播
+- 2.0.201:介面健檢改版(面板字大小、設定分頁、縮圖)
+- 2.0.199:VR 檢測「左右間距比較」準不準
+- 「轉頭回來後畫面會移動 / 跑偏」:刪除立體加強後使用者沒再提;如果還有,先請使用者關掉近景保護比較(同一套兩眼比對),再懷疑陀螺儀校正
+- 使用者用鏡片校正修「上下變形」的影片:可能其實是模式不對(VR180 / 魚眼),請使用者先切換模式試;還沒有拿到是哪些影片
+
+**提過、還沒決定 / 沒做**
+- **人物出現在面前(去背影片)**:我建議的下一步。App 即時去掉單色背景,人物放在黑底或 360 場景,可縮成桌上小人;手機盒子只有轉頭(3DoF),不能繞到背後。等使用者說明影片是平面還是左右 3D、背景要黑的還是 360 場景,或傳 Muse 做的綠幕影片截圖
+- **Muse AI(Meta)分工**:建議使用者用它做圖(小慧照片、360 場景、圖示)、做短片(綠幕人物)、查我打不開的網站;**不要讓它改這個專案的程式**。兩邊不能直接連線,檔案由使用者傳
+- 量螢幕尺寸(信用卡):小米 9 + 68mm 鏡片理論值約 -0.04,使用者印象中測出 -0.1 多,系統回報的 dpi 可能不準
+- 上下自動對齊(兩眼上下錯位):遠景也雙影時再考慮
+
+**使用者想看的 VR 內容**(古裝 / 互動劇;查過沒有「免費 + 古裝 + 互動」又能用手機盒子看的)
+- 使用者參考的影片 youtu.be/lKQMqI3OXfk:PICO TV 的 AI 立體古裝短劇 + 4D 高斯人物(PICO 專屬;小米 9 跑不動、App 不支援 WebXR)
+- DeoVR 免費古風歌舞 / 功夫 VR180(2026-12-25 查過不用登入):deovr.com/rx06bb 大唐霓裳舞、83wee8 夢回大唐、udewjc 功夫雜技、44fl6x 宮廷音樂、30yk8j 秦腔、ccgvuk 鄉村戲曲
+- YouTube 360:Special Delivery `XiDRZfeL_hc`、Pearl `WqCH4DNQBUA`、HELP `G-XZhKqQAHU`;Hami Video VR館影劇 hamivideo.hinet.net(免費的有《當鯨魚游上沙灘》,App 能不能播還沒試)
+- 雲端環境連不到 youtube.com、hamivideo.hinet.net、apps.apple.com;WebSearch 可以查
+
 ### 2026-12-17~19 這一輪:已做、等使用者實測回報
 - 2.0.191 偽 3D(平面 2D 影片全螢幕 / 電影院):使用者說「有一點效果,但不明顯」→ 2.0.195 加「強」(中的 2 倍)、下面較近的比例 0.25 → 0.4。下一步看面板資訊列的「偽3D xx%」:常常很低 = 被自動減弱(smart bypass 太嚴,可放寬 `PseudoDepth` 的 contrast 門檻 0.6~0.9);100% 還不明顯 = 再加大錯開量
 - 2.0.192~193 畫質加強(VR180 / 魚眼 / 360):使用者:「中」有一點效果、沒發燙 → 2.0.195 加「強」(更銳利 + 清晰感)。待回報有沒有黑邊、是否要把預設改成「淡 / 中」(原本說實測不燙再改)
-- 2.0.195 立體加強(VR180 / 魚眼,關 / 中 = 視差 1.5 倍):**完全沒有實機測過**。待回報:立體感、局部扭曲、頭暈、發燙;面板資訊列「立體加強 xx%」= 比對得到的區塊比例
+- 2.0.195 立體加強:使用者說轉頭回來後畫面會跑偏 → 2.0.198 刪除
 - 2.0.194 遙控器新按法(大顆一下點選 / 按住快轉;小顆一下置中 / 按住面板、轉頭自動收起)、設定頁點開分類停在那一類:待回報。按住快轉靠「很快連三下」判斷,如果使用者遙控器按住時的連點比 0.3 秒慢,要調 `REMOTE_WAIT_MS` / `REMOTE_HOLD_GAP_MS`
 - 提醒過使用者:VR180 立體感偏弱可以先試把「VR視野」調小幾度(視野設太大畫面被縮小、立體變扁)
 
@@ -302,6 +332,8 @@
   - Spaces 線上試:depth-anything/Depth-Anything-V2、enoky/2D-to-Stereo-3D(照片轉左右 3D)、jbilcke-hf/text-to-panorama
 
 ## 8. 開發時的檢查方式
+- **最快的做法**:`tools/localcheck/check.sh [暫存資料夾]`(第一次下載約 145MB)= 用 Kotlin 1.9 規則編譯全部主程式 + 跑純計算測試;`Stubs.kt.txt` 是 androidx.webkit 的替身。新增純計算測試時把檔名加進腳本。下面兩條是它的原理
+- push 後等 CI 約 4~5 分鐘,用背景指令輪詢;成功後查發佈版本名再告訴使用者版本號
 - 本機沒有完整 Android 編譯環境:用 Kotlin 編譯器檢查能不能編譯。做法:`/opt/gradle-*/lib/kotlin-compiler-embeddable-*.jar`(Gradle 內附)+ Maven 的 `org.robolectric:android-all:11-robolectric-6757853`(repo.maven.apache.org,repo1 可能 429)+ 少量 androidx.webkit 替身檔(WebViewAssetLoader、WebViewFeature、WebViewCompat、ScriptHandler、WebSettingsCompat),`K2JVMCompiler -no-stdlib -cp android-all.jar:kotlin-stdlib.jar` 編 `app/src/main/java/com/cck/vrweb/*.kt`;**CI 是 Kotlin 1.9.24**,本機編譯器是 2.0,要加 `-language-version 1.9` 才抓得到舊版不支援的寫法(例如 LongArray 元素 `+=` Int)
 - Kotlin `"""…"""` 字串裡的 `$R` 會被當成變數(Android 有 `R` 類別,編得過但內容錯),要寫 `${'$'}R`
 - GitHub 編譯常被 Maven Central 限流(429):settings.gradle.kts 先用 Google 的鏡像站 maven-central.storage-download.googleapis.com;Robolectric 測試時自己下載的 android-all-instrumented 也用 `robolectric.dependency.repo.url` 指到鏡像站(app/build.gradle.kts);還是 429 就重跑一次
