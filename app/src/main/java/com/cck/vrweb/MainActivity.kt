@@ -96,8 +96,6 @@ class MainActivity : Activity(), SensorEventListener {
 
         const val SENSOR_PERIOD_US = 10_000   // 頭部感應器約每秒 100 次,在背景執行緒處理
         const val REMOTE_TAP_MS = 400L        // 藍牙遙控器:只有一種訊號時,連按兩下的間隔
-        const val REMOTE_WAIT_MS = 300L       //           按一下後等多久(看是不是按住連點)
-        const val REMOTE_HOLD_GAP_MS = 600L   //           按住連點時,隔多久沒新的一下算放開
         const val REMOTE_FF_MS = 500L         //           大顆按住:每 0.5 秒快轉 10 秒
 
         // 低頭控制面板(單位:弧度,以水平線為準)
@@ -178,11 +176,6 @@ class MainActivity : Activity(), SensorEventListener {
     @Volatile private var needBase = true
     private val baseU = FloatArray(3)
     @Volatile private var centerDown = 0f
-    // 遙控器小顆立刻置中:記住置中前的方向,發現是按住時還原
-    @Volatile private var keepRef = false
-    @Volatile private var undoRecenter = false
-    private var oldRefOk = false
-    private val oldRef = FloatArray(10)
     @Volatile private var recenter = false
     @Volatile private var recenterAt = 0L
     @Volatile private var lastAz = 0f
@@ -2602,7 +2595,7 @@ class MainActivity : Activity(), SensorEventListener {
     // 對手機來說是藍牙鍵盤:大顆(iOS)多半送「音量+」,小顆(Android)多半送 Enter(也有送音量+的)。
     // VR 中(2.0.194 使用者重新指定):大顆按一下 = 拍盒子兩下(點選 / 播放暫停),大顆按住(遙控器會一直連點)= 一直快轉;
     // 小顆按一下 = 置中,小顆按住 = 叫出 / 收起面板(頭轉離面板就自動收起)。
-    // 按下去立刻動作,不等(使用者:反應慢);接著 0.3 秒內又連兩下 = 其實是按住 → 把剛才的動作還原,再做按住的動作。
+    // 按一下和按住的分辨在 RemoteKeys:會記住遙控器按住時的習慣,只等剛好分得出來的時間。
     // 先大後小、小顆按住跟小慧說話 2.0.194 拿掉(不好辨別)。
     // 兩顆送的一樣:按一下點選、兩下面板、三下置中。
     // 只攔遙控器;手機自己的音量鍵照常。小米 9 上這種遙控器 InputDevice.isExternal 是 false(使用者回報),
@@ -2612,68 +2605,49 @@ class MainActivity : Activity(), SensorEventListener {
     private var menuByButton = false     // 面板是遙控器叫出的(不用低頭;頭轉離面板才關)
     private var menuOutSince = 0L         // 頭轉離遙控器叫出的面板的時間(0 = 還在面板上)
     private var menuTiltRef = 0f          // 叫出時的低頭角度(紅點上下以此為中心)
-    // 按鍵順序:一連串很接近的按鍵(大 / 小),停下來後一起判斷
-    private val remoteSeq = ArrayList<Int>()
-    private var remoteHoldKey = 0         // 按住連點中的鍵(0 = 沒有)
-    private var remoteHoldLast = 0L
     private var remoteFfAt = 0L
-    private val remoteFlush = Runnable { flushRemote() }
-    private val remoteHoldEnd = Runnable { remoteHoldKey = 0 }
+    private var remoteCount = 0           // 兩顆送一樣的遙控器:連按幾下
+    private var remoteUndo: (() -> Unit)? = null     // 發現是按住時,把先做的那一下還原
+    private var remoteDevice: String? = null         // learned 是哪一個遙控器的
+    private val remoteFlush = Runnable {
+        val n = remoteCount
+        remoteCount = 0
+        when { n >= 3 -> remoteRecenter(); n == 2 -> remotePanel(); n == 1 -> remoteClick(SystemClock.uptimeMillis()) }
+    }
+    private val remoteTimer = Runnable { remoteKeys.onTimer(SystemClock.uptimeMillis()) }
 
     private fun remoteRecenter() { buzz(); startRecenterCountdown() }
 
-    private var remoteEarly = false                  // remoteSeq 的第一下已經先做了
-    private var remoteUndo: (() -> Unit)? = null     // 發現是按住時,把先做的那一下還原
-
-    /** 剛按下第一下:先做「按一下」的動作;不能先做的(面板開著按小顆、檢測中按小顆)等停下來再做 */
-    private fun remoteFirstPress(key: Int) {
-        if (key == remoteBig()) {
-            val playing = !menuOpen && !webCursor && !calibrating && (screen == SCREEN_WEB || screen == SCREEN_VIDEO)
-            val talk = renderer.showCompanion && (lastAz < -0.45f || companion.speaking || companion.listening)
-            remoteClick()
-            remoteEarly = true
-            // 播放 / 暫停可以再切回來;按面板按鈕、點網頁不能還原(按住在那裡也沒有作用)
-            remoteUndo = if (playing && !talk) ({ presentation?.togglePlay() }) else null
-        } else if (!menuOpen && !calibrating) {
-            // 按按鈕時頭已經看著正前方,不用倒數
-            buzz()
-            keepRef = true
-            recenter = true
-            remoteEarly = true
-            remoteUndo = { undoRecenter = true }
+    /** 分辨按一下 / 按住在 RemoteKeys;這裡是各自要做的事 */
+    private val remoteKeys: RemoteKeys = RemoteKeys(object : RemoteKeys.Host {
+        override fun tap(key: Int, at: Long) {
+            remoteUndo = null
+            if (!vrMode) return
+            if (key == remoteBig()) {
+                val playing = !menuOpen && !webCursor && !calibrating && (screen == SCREEN_WEB || screen == SCREEN_VIDEO)
+                val talk = renderer.showCompanion && (lastAz < -0.45f || companion.speaking || companion.listening)
+                remoteClick(at)
+                // 播放 / 暫停可以再切回來;按面板按鈕、點網頁不能還原(按住在那裡也沒有作用)
+                if (playing && !talk) remoteUndo = { presentation?.togglePlay() }
+            } else if (!menuOpen && !calibrating) {
+                // 按按鈕時頭已經看著正前方,不用倒數。發現是按住也不還原:還原看起來像置中兩次
+                buzz()
+                recenter = true
+            } else remoteRecenter()
         }
-    }
-
-    /**
-     * 按鍵停下來後:大顆按一下 = 點選、小顆按一下(兩下也算一下)= 置中;
-     * 只有一種訊號的遙控器:一下點選、兩下面板、三下置中
-     */
-    private fun flushRemote() {
-        val seq = ArrayList(remoteSeq)
-        remoteSeq.clear()
-        val early = remoteEarly
-        remoteEarly = false
-        remoteUndo = null
-        if (seq.isEmpty()) return
-        val big = remoteBig(); val small = remoteSmall()
-        if (big == small) {
-            val n = seq.size
-            when { n >= 3 -> remoteRecenter(); n == 2 -> remotePanel(); else -> remoteClick() }
-            return
+        override fun undo(key: Int) { remoteUndo?.invoke(); remoteUndo = null }
+        override fun hold(key: Int, first: Boolean) { if (vrMode) remoteHoldStep(key, first) }
+        // 面板開著 / 檢測中的小顆:等確定不是按住(按住 = 收起面板)
+        override fun canEarly(key: Int) = key == remoteBig() || (!menuOpen && !calibrating)
+        override fun quickTaps() = menuOpen || webCursor || calibrating
+        override fun timer(delay: Long) {
+            handler.removeCallbacks(remoteTimer)
+            if (delay >= 0) handler.postDelayed(remoteTimer, delay)
         }
-        // 依連續的同一顆分段處理
-        var i = 0
-        while (i < seq.size) {
-            var j = i
-            while (j < seq.size && seq[j] == seq[i]) j++
-            val n = j - i
-            val done = if (early && i == 0) 1 else 0   // 第一下按下去時已經做了
-            if (seq[i] == big) repeat(n - done) { remoteClick() } else if (done == 0) remoteRecenter()
-            i = j
-        }
-    }
+        override fun learned(value: Int) { prefs.edit().putInt("remoteHold:$remoteDevice", value).apply() }
+    })
 
-    /** 按住連點的每一下:大顆 = 一直快轉(每 0.5 秒 10 秒);小顆 = 叫出 / 收起面板(按住一次只做一次) */
+    /** 按住的每一下:大顆 = 一直快轉(每 0.5 秒 10 秒);小顆 = 叫出 / 收起面板(按住一次只做一次) */
     private fun remoteHoldStep(key: Int, first: Boolean) {
         if (key == remoteBig()) {
             val now = SystemClock.uptimeMillis()
@@ -2684,39 +2658,6 @@ class MainActivity : Activity(), SensorEventListener {
                 showMessage("快轉 ▶▶", "", 900)
             }
         } else if (first) remotePanel()
-    }
-
-    /** 遙控器送來「一下」(按下;一般鍵盤按住時重複的按下也算) */
-    private fun onRemotePress(key: Int) {
-        val now = SystemClock.uptimeMillis()
-        val big = remoteBig(); val small = remoteSmall()
-        // 按住連點中:繼續
-        if (remoteHoldKey == key && now - remoteHoldLast < REMOTE_HOLD_GAP_MS) {
-            remoteHoldLast = now
-            handler.removeCallbacks(remoteHoldEnd)
-            handler.postDelayed(remoteHoldEnd, REMOTE_HOLD_GAP_MS)
-            remoteHoldStep(key, false)
-            return
-        }
-        remoteHoldKey = 0
-        handler.removeCallbacks(remoteFlush)
-        if (big != small) {
-            if (remoteSeq.isNotEmpty() && remoteSeq.last() != key) flushRemote()   // 換另一顆:前面的先結束
-            if (remoteSeq.isEmpty()) remoteFirstPress(key)
-            remoteSeq.add(key)
-            // 同一顆很快連續三下以上 = 按住
-            if (remoteSeq.size >= 3 && remoteSeq.takeLast(3).all { it == key }) {
-                repeat(3) { remoteSeq.removeAt(remoteSeq.size - 1) }
-                if (remoteSeq.isNotEmpty()) flushRemote()
-                else { remoteUndo?.invoke(); remoteUndo = null; remoteEarly = false }
-                remoteHoldKey = key
-                remoteHoldLast = now
-                handler.postDelayed(remoteHoldEnd, REMOTE_HOLD_GAP_MS)
-                remoteHoldStep(key, true)
-                return
-            }
-        } else remoteSeq.add(key)
-        handler.postDelayed(remoteFlush, if (big != small) REMOTE_WAIT_MS else REMOTE_TAP_MS)
     }
 
     private fun remoteBig() = prefs.getInt("remoteBig", KeyEvent.KEYCODE_VOLUME_UP)
@@ -2755,18 +2696,28 @@ class MainActivity : Activity(), SensorEventListener {
         return super.dispatchKeyEvent(event)
     }
 
-    /**
-     * 拍照遙控器一按就送出按下 + 放開,按住時是一直連點(一連串按下 + 放開);
-     * 一般鍵盤按住則是重複的「按下」。兩種都當成一下一下處理
-     */
+    /** 遙控器的按鍵:兩顆不同 → RemoteKeys 分辨按一下 / 按住;兩顆一樣 → 數連按幾下 */
     private fun onRemoteKey(e: KeyEvent) {
-        // 按下就算(以前等放開才算,按久一點就慢一點);放開不用管
-        if (e.action == KeyEvent.ACTION_DOWN) onRemotePress(e.keyCode)
+        val down = e.action == KeyEvent.ACTION_DOWN
+        if (remoteBig() == remoteSmall()) {
+            if (!down) return
+            remoteCount++
+            handler.removeCallbacks(remoteFlush)
+            handler.postDelayed(remoteFlush, REMOTE_TAP_MS)
+            return
+        }
+        val name = e.device?.name ?: ""
+        if (name != remoteDevice) {
+            remoteDevice = name
+            remoteKeys.learned = prefs.getInt("remoteHold:$name", RemoteKeys.UNKNOWN)
+        }
+        if (down) remoteKeys.down(e.keyCode, e.repeatCount > 0, SystemClock.uptimeMillis())
+        else if (e.action == KeyEvent.ACTION_UP) remoteKeys.up(e.keyCode)
     }
 
     /** 等於拍盒子兩下(用按下那一刻的紅點位置) */
-    private fun remoteClick() {
-        knockFirstUptime = SystemClock.uptimeMillis()
+    private fun remoteClick(at: Long) {
+        knockFirstUptime = at
         onBoxDoubleTap()
     }
 
@@ -2838,22 +2789,8 @@ class MainActivity : Activity(), SensorEventListener {
             refF[0] = sy; refF[1] = cy; refF[2] = 0f
             needLevelRef = false
         }
-        if (undoRecenter) {   // 小顆其實是按住(叫出面板):回到置中之前
-            undoRecenter = false
-            if (oldRefOk) {
-                oldRefOk = false
-                for (i in 0..2) { refR[i] = oldRef[i]; refU[i] = oldRef[3 + i]; refF[i] = oldRef[6 + i] }
-                centerDown = oldRef[9]
-            }
-        }
         val at = recenterAt
         if (recenter || (at > 0 && SystemClock.uptimeMillis() >= at)) {
-            oldRefOk = keepRef && !needBase
-            keepRef = false
-            if (oldRefOk) {
-                for (i in 0..2) { oldRef[i] = refR[i]; oldRef[3 + i] = refU[i]; oldRef[6 + i] = refF[i] }
-                oldRef[9] = centerDown
-            }
             // 目前頭的完整方向當正前方(躺著看天花板也可以)
             refR[0] = r0; refR[1] = r1; refR[2] = r2
             refU[0] = u0; refU[1] = u1; refU[2] = u2

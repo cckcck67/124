@@ -15,6 +15,6 @@ CP=$(ls $L/kotlin-compiler-embeddable-*.jar $L/kotlin-stdlib-*.jar $L/kotlin-scr
 K="java -cp $CP org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -jvm-target 17"
 rm -rf app test
 ( $K -language-version 1.9 -cp android-all.jar:$STD -d app Stubs.kt Tts.kt $SRC/main/java/$T/*.kt > app.log 2>&1 && echo "主程式:編譯通過" || { echo "主程式:有錯"; grep "error:" -A2 app.log | head -40; } ) &
-( $K -cp android-all.jar:$STD:$JU -d test $SRC/main/java/$T/{VideoFormat,VrRenderer,VrMenu,Hud,StereoBoost,StereoDepth,PseudoDepth,CalibArt}.kt $SRC/test/java/$T/{VideoFormat,StereoBoost,PseudoDepth}Test.kt > test.log 2>&1 || grep "error:" -A2 test.log | head -20
-  java -cp test:$STD:$JU org.junit.runner.JUnitCore com.cck.vrweb.VideoFormatTest com.cck.vrweb.StereoBoostTest com.cck.vrweb.PseudoDepthTest 2>&1 | grep -v "^Picked\|^	at" | tail -8 ) &
+( $K -cp android-all.jar:$STD:$JU -d test $SRC/main/java/$T/{VideoFormat,VrRenderer,VrMenu,Hud,StereoBoost,StereoDepth,PseudoDepth,CalibArt,RemoteKeys}.kt $SRC/test/java/$T/{VideoFormat,StereoBoost,PseudoDepth,RemoteKeys}Test.kt > test.log 2>&1 || grep "error:" -A2 test.log | head -20
+  java -cp test:$STD:$JU org.junit.runner.JUnitCore com.cck.vrweb.VideoFormatTest com.cck.vrweb.StereoBoostTest com.cck.vrweb.PseudoDepthTest com.cck.vrweb.RemoteKeysTest 2>&1 | grep -v "^Picked\|^	at" | tail -8 ) &
 wait
