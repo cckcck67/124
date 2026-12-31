@@ -8,11 +8,12 @@
 - 習慣:**先討論,確認後才實作**。使用者說「照這樣做 / 好,改」才動手
 - 測試手機:小米 9(MIUI、Android 11),用 Cardboard 類的 VR 盒子
 - 目標族群:長輩、行動不便者(坐著用)。很在意**頭暈**,操作要簡單、移動要緩慢
+- 另一支手機:OPPO A72(Android 11、4GB),裝 ReVanced 用,不是 VR 測試機
 - 不想付費:Google 地圖只在免費額度內使用
 
 ## 2. 版本與發佈流程
 - **1.0 自用完整版**:標籤 `v1.0`,已定版,不再修改
-- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**;2026-12-19 交接時最新 **2.0.195**;2026-12-27 交接時最新程式 **2.0.204**(之後的版本見 VERSIONS.md)
+- **2.0 研究版**:持續開發,版本號 `2.0.N`(N = CI 編號)。2026-12-09 交接時最新 **2.0.152**;2026-12-19 交接時最新 **2.0.195**;2026-12-27 交接時最新程式 **2.0.204**;2026-12-31 交接時最新程式 **2.0.207**(之後的版本見 VERSIONS.md)
 - **只有 `main` 和 `claude/vr-app-generation-vxzej7` 會發佈到 Releases**(build.yml 的 `if:`);其他分支只編譯測試。曾經有別的專案分支(LINE 訂餐機器人)從舊版分出去、push 後發佈成 2.0.127,把手機蓋回舊版
 - 流程:在分支 `claude/vr-app-generation-vxzej7` 開發 → push(這個分支本身就會發佈,不必開 PR;使用者沒要求不要開 PR)
   → GitHub Actions 編譯、跑啟動測試和 `tools/check_pages.py` → 發佈到 Releases 的 `latest`(VrWebPlayer.apk + version.json)
@@ -37,6 +38,7 @@
 | `assets/player.html`、`start.html` | 我的影片播放頁、網頁瀏覽起始頁 |
 | `PseudoDepth.kt` | 偽 3D 的景深圖(清楚 = 近、模糊 = 遠 + 下面較近),平面 2D / 電影院用 |
 | `StereoBoost.kt` | VR180 / 魚眼「近景保護」:兩眼區塊比對出真實視差,把太近的部分拉回(原本的「立體加強」已刪除) |
+| `RemoteKeys.kt` | 藍牙遙控器分辨按一下 / 按住(純計算,有測試) |
 | `VideoFormat.kt` | 我的影片的格式判斷:檔案標記 → 檔名 → 畫面 → 比例 |
 | `StereoDepth.kt` | 左右3D / VR180 自動對齊用的最遠景物視差 |
 | `CinemaMate.kt` | 電影院陪看小慧(Gemini 對話、看畫面、語音) |
@@ -280,7 +282,28 @@
 - 2.0.152 DeoVR 改用 App 播放器 + 魚眼模式 → 尚未回報;測試網址 deovr.com/0skqn4(左右 190 度攤平,VR180)。魚眼數學是等距魚眼,沒有實機驗證過
 - 如果停頓還是有:下一步是 VR 中的「檢測資訊」(App 畫面卡頓、影片掉格、已載入秒數),當時提過、還沒做
 
-### 2026-12-21~27 這一輪(2.0.197~2.0.204)——新對話從這裡接
+### 2026-12-27~31 這一輪(2.0.207)——新對話從這裡接
+**已做、等使用者實測回報**
+- **2.0.207 遙控器長按**(`RemoteKeys.kt`,見第 4 節):使用者回報 2.0.204 按一下變靈敏,但大顆長按會先暫停兩次才快轉、小顆會先置中兩次才出面板 → 改成記住遙控器的長按習慣。單元測試和 CI 通過,**實機還沒回報**。要問:先長按一次讓它學,之後長按前面還有沒有多做動作(0 / 1 / 2 次)、按一下有沒有變慢。之後的版本號只是文件更新,程式和 2.0.207 相同
+- 2.0.197~2.0.204 還沒回報的項目見下一段
+
+**決定不做**(原因見第 5 節):單色背景去背 / 簡易 MR、即時 3D 庭院 / 預先算好的 3D 場景
+
+**提過、使用者還沒決定 / 沒回報**
+- 想要「人在現場」的真實感:建議先試戴 Quest(特別試 BRINK Traveler)。2026-11 查到台灣 Quest 3S 128GB 約 13,000 元、Quest 3 512GB 約 24,000 元;我們的 App 不能直接在 Quest 上照樣用
+- 手機上類似 Nature Treks 的 App:建議只試「VR Forest Relaxation 3」(Granddesign),不夠真實就不用再找(沒有實際試過)
+
+**ReVanced(YouTube 無廣告,和這個 App 無關,幫使用者排除問題)**
+- 決定:不自己寫類似的(要一直跟著 YouTube 改版);我們的 App 擋廣告維持不處理 YouTube
+- 裝在另一支手機 **OPPO A72**(CPH2067、ColorOS 11.1、Android 11、記憶體 4GB)
+- 最後一張截圖:卡在「修補中 5/6」、「儲存中 0/2」= APK 還沒做出來,所以按「安裝」沒反應;跳出去程式被系統關掉就要重跑。畫面只列出 5 個小功能,沒看到去廣告和 GmsCore support(推測沒選到),卡住推測是記憶體不足,都還沒證實
+- 已建議:重開機 → 設定開「在另一個程序執行修補」→ 修補選項按重設、確認有 Video ads 和 GmsCore support → 等「儲存中 2/2」→ 先按左下磁片存 APK 再安裝;或**在小米 9 上修補、存成 APK 傳到 OPPO 安裝**。再卡住就請使用者傳紀錄(磁片右邊的圖示)最後幾行
+
+**環境**
+- 雲端環境已允許 `www.youtube.com`、`i.ytimg.com`(2026-12-27 使用者同意):可查影片標題(oembed)和縮圖(`i.ytimg.com/vi/<id>/hqdefault.jpg`、`hq1~3.jpg`);影片內容和說明被 YouTube 登入驗證擋住,看不到
+- 使用者傳過的影片:`C2PAGCYps7Q` = Owls VR 的 VR180 ASMR 預覽(黑底);`bl6UbKRBXVY` = 「8款VR觀影+旅行」介紹(認出 Skybox、HereSphere、DeoVR、Google Earth VR、BRINK Traveler、Nature Treks VR、National Geographic Explore VR)
+
+### 2026-12-21~27 這一輪(2.0.197~2.0.204)
 **使用者已回報**
 - 近景保護:有作用,雙影有改善(維持預設「中」)
 - 2.0.203 躺平抬頭 20 度就叫出面板太低 → 2.0.204 改 27 度
@@ -306,7 +329,7 @@
 - 使用者參考的影片 youtu.be/lKQMqI3OXfk:PICO TV 的 AI 立體古裝短劇 + 4D 高斯人物(PICO 專屬;小米 9 跑不動、App 不支援 WebXR)
 - DeoVR 免費古風歌舞 / 功夫 VR180(2026-12-25 查過不用登入):deovr.com/rx06bb 大唐霓裳舞、83wee8 夢回大唐、udewjc 功夫雜技、44fl6x 宮廷音樂、30yk8j 秦腔、ccgvuk 鄉村戲曲
 - YouTube 360:Special Delivery `XiDRZfeL_hc`、Pearl `WqCH4DNQBUA`、HELP `G-XZhKqQAHU`;Hami Video VR館影劇 hamivideo.hinet.net(免費的有《當鯨魚游上沙灘》,App 能不能播還沒試)
-- 雲端環境連不到 youtube.com、hamivideo.hinet.net、apps.apple.com;WebSearch 可以查
+- 雲端環境連不到 hamivideo.hinet.net、apps.apple.com;WebSearch 可以查
 
 ### 2026-12-17~19 這一輪:已做、等使用者實測回報
 - 2.0.191 偽 3D(平面 2D 影片全螢幕 / 電影院):使用者說「有一點效果,但不明顯」→ 2.0.195 加「強」(中的 2 倍)、下面較近的比例 0.25 → 0.4。下一步看面板資訊列的「偽3D xx%」:常常很低 = 被自動減弱(smart bypass 太嚴,可放寬 `PseudoDepth` 的 contrast 門檻 0.6~0.9);100% 還不明顯 = 再加大錯開量
@@ -351,7 +374,7 @@
 - 本機沒有完整 Android 編譯環境:用 Kotlin 編譯器檢查能不能編譯。做法:`/opt/gradle-*/lib/kotlin-compiler-embeddable-*.jar`(Gradle 內附)+ Maven 的 `org.robolectric:android-all:11-robolectric-6757853`(repo.maven.apache.org,repo1 可能 429)+ 少量 androidx.webkit 替身檔(WebViewAssetLoader、WebViewFeature、WebViewCompat、ScriptHandler、WebSettingsCompat),`K2JVMCompiler -no-stdlib -cp android-all.jar:kotlin-stdlib.jar` 編 `app/src/main/java/com/cck/vrweb/*.kt`;**CI 是 Kotlin 1.9.24**,本機編譯器是 2.0,要加 `-language-version 1.9` 才抓得到舊版不支援的寫法(例如 LongArray 元素 `+=` Int)
 - Kotlin `"""…"""` 字串裡的 `$R` 會被當成變數(Android 有 `R` 類別,編得過但內容錯),要寫 `${'$'}R`
 - GitHub 編譯常被 Maven Central 限流(429):settings.gradle.kts 先用 Google 的鏡像站 maven-central.storage-download.googleapis.com;Robolectric 測試時自己下載的 android-all-instrumented 也用 `robolectric.dependency.repo.url` 指到鏡像站(app/build.gradle.kts);還是 429 就重跑一次
-- 雲端環境的網路:已允許 deovr.com、www.deovr.com(其他網站被擋時要請使用者同意加入)
+- 雲端環境的網路:已允許 deovr.com、www.deovr.com、huggingface.co、www.youtube.com、i.ytimg.com(其他網站被擋時要請使用者同意加入)
 - 內建網頁:`python3 tools/check_pages.py`(CI 也會跑)
 - 著色器(GLSL):可以用無頭 Chromium 的 WebGL(SwiftShader)編譯、畫測試圖檢查(手機是 GLSL ES 1.0,和 WebGL1 一樣;`flat` 是保留字,不能當變數名)。做法:用 Python 從 VrRenderer.kt 取出 `VS` 和 `TEX2D_HEAD + FS_180` 等常數字串,在 Playwright 頁面建 WebGL1 程式、上傳測試材質、畫圖存 PNG 看
 - 純計算的類別(`PseudoDepth`、`StereoBoost`、`StereoDepth`)可以只用 junit 在本機跑:K2JVMCompiler 編主程式那個檔 + 測試檔,`java -cp …:junit.jar:hamcrest.jar org.junit.runner.JUnitCore <測試類別>`
