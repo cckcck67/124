@@ -3,6 +3,8 @@ package com.cck.vrweb
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -53,6 +55,26 @@ class StartupTest {
         a.onBackPressed()                                  // 取消檢測 → 回到設定頁
         a.onBackPressed()
         c.pause().resume()                                 // 切到背景再回來
+        c.pause().stop().destroy()
+    }
+
+    /** VR 檢測從頭按到完成並儲存(2.0.199~2.0.209 選完「左右間距比較」最後一輪會無限重複而閃退) */
+    @Test
+    fun calibrationRunsToTheEnd() {
+        val c = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+        val a = c.get()
+        val begin = MainActivity::class.java.getDeclaredMethod("beginCalibration", Float::class.java).apply { isAccessible = true }
+        val next = MainActivity::class.java.getDeclaredMethod("calibNext", Long::class.java).apply { isAccessible = true }
+        val step = MainActivity::class.java.getDeclaredField("calStep").apply { isAccessible = true }
+        begin.invoke(a, -0.05f)
+        repeat(2) { next.invoke(a, 0L) }                   // 手機放正 → 左右間距 → 左右間距比較
+        assertEquals(CalibArt.STEP_PICK, step.getInt(a))
+        repeat(MainActivity.PICK_ROUNDS) { next.invoke(a, 0L) }
+        assertEquals(CalibArt.STEP_LENS, step.getInt(a))
+        repeat(CalibArt.STEP_DONE - CalibArt.STEP_LENS) { next.invoke(a, 0L) }
+        assertEquals(CalibArt.STEP_DONE, step.getInt(a))
+        next.invoke(a, 0L)                                 // 儲存
+        assertTrue(a.getSharedPreferences("vr", 0).getBoolean("calibrated", false))
         c.pause().stop().destroy()
     }
 }

@@ -3873,7 +3873,7 @@ class MainActivity : Activity(), SensorEventListener {
         if (pickRound >= PICK_ROUNDS) {
             handler.removeCallbacks(pickTicker)
             calVal[0] = pickBase
-            calibNext()
+            calibAdvance()   // 不能呼叫 calibNext():還在比較這一步,會又回到這裡無限重複而閃退
             return
         }
         pickPhase = 0
@@ -3886,6 +3886,11 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun calibNext(at: Long = 0L) {
         if (calStep == CalibArt.STEP_PICK) { pickChoose(at); return }
+        calibAdvance()
+    }
+
+    /** 真的換到下一步 */
+    private fun calibAdvance() {
         calStep++
         calBaseAz = lastAz
         if (calStep > CalibArt.STEP_DONE) { endCalibration(true); return }
