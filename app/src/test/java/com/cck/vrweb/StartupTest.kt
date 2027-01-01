@@ -77,4 +77,39 @@ class StartupTest {
         assertTrue(a.getSharedPreferences("vr", 0).getBoolean("calibrated", false))
         c.pause().stop().destroy()
     }
+
+    /** 2.0.210 以前存的畫質編號沒有 720p,升級後要維持原本選的 */
+    @Test
+    fun oldQualityIsKept() {
+        val p = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("q", 0)
+        assertEquals("1440p", MainActivity.QUALITY_NAMES[MainActivity.loadQuality(p)])
+        for ((old, name) in listOf(0 to "1080p", 1 to "1440p", 2 to "4K")) {
+            p.edit().clear().putInt("quality", old).commit()
+            assertEquals(name, MainActivity.QUALITY_NAMES[MainActivity.loadQuality(p)])
+        }
+        p.edit().putInt("quality2", 0).commit()
+        assertEquals("720p", MainActivity.QUALITY_NAMES[MainActivity.loadQuality(p)])
+    }
+
+    /** VR 網頁縮到最小再放到最大:不閃退(縮小時可移動範圍不能是負數)、大小會記住;省力模式進出 VR 不閃退 */
+    @Test
+    fun webZoomAndEcoMode() {
+        val c = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+        val a = c.get()
+        val p = a.getSharedPreferences("vr", 0)
+        p.edit().putBoolean("eco", true).commit()
+        val setVr = MainActivity::class.java.getDeclaredMethod("setVr", Boolean::class.java).apply { isAccessible = true }
+        val skip = MainActivity::class.java.getDeclaredField("skipRotate").apply { isAccessible = true }
+        val start = MainActivity::class.java.getDeclaredMethod("startWebCursor").apply { isAccessible = true }
+        val zoom = MainActivity::class.java.getDeclaredMethod("zoomWeb", Boolean::class.java).apply { isAccessible = true }
+        skip.setBoolean(a, true)
+        setVr.invoke(a, true)
+        start.invoke(a)
+        repeat(8) { zoom.invoke(a, false) }
+        assertEquals(MainActivity.WEB_ZOOM_MIN, p.getFloat("webZoom", 0f), 0.001f)
+        repeat(20) { zoom.invoke(a, true) }
+        assertEquals(MainActivity.WEB_ZOOM_MAX, p.getFloat("webZoom", 0f), 0.001f)
+        setVr.invoke(a, false)
+        c.pause().stop().destroy()
+    }
 }

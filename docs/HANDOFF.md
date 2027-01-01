@@ -10,7 +10,8 @@
 - 目標族群:長輩、行動不便者(坐著用)。很在意**頭暈**,操作要簡單、移動要緩慢
 - 另一支手機:OPPO A72(CPH2067、Android 11、Snapdragon 665、4GB、2400×1080),裝 ReVanced;2027-01-01 起也裝這個 App(從 Google Files 安裝失敗過一次,之後裝成功)
   - 使用者回報(2.0.209):VR 檢測閃退(已修:`pickChoose` 最後一輪改呼叫 `calibAdvance`,測試 `calibrationRunsToTheEnd`);播放較慢、跳幀;橫式網頁寬度不對、不能縮小、點不到右下角全螢幕;影片雙影(檢測沒存成功過,等做完檢測再看)
-  - 已提出、等使用者確認:VR 網頁可縮小到 0.6 倍並記住(現在 `webZoom` 最小 1;縮小時 `maxPan` 會變負數,要先夾到 0)、加 720p 畫質、降低 VR 繪圖解析度
+  - 2027-01-01 使用者同意後做的(待實測):`webZoom` 0.6~3、預設 0.8、記在 prefs `webZoom`(`zoomWeb`、`maxPan` 不可為負;`applySettings` 在紅點模式中不蓋掉);工具列 `BTN_BAR_SMALLER / BIGGER`;720p(prefs 改用 `quality2`,舊 `quality` 由 `loadQuality` 換算);省力模式 prefs `eco` → `updateRenderScale`(VR 中 `holder.setFixedSize` 長寬 × 0.67,2D 不變);轉向後 `WebPresentation.fitWidth`(`zoomBy(0.02)` 縮回最小倍率)。轉橫左右超出的原因是推測(WebView 留著原本倍率),沒有在手機上重現
+  - 沒有按「網頁」(紅點)時,VR 裡的網頁仍用「畫面大小」1.4 倍,左右會超出;要操作網頁先按面板「網頁」
 - 不想付費:Google 地圖只在免費額度內使用
 
 ## 2. 版本與發佈流程

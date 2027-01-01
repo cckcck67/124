@@ -41,11 +41,20 @@ class WebPresentation(
 
     /** 改變網頁大小(直式 / 橫式):只重新排版,不會重新載入 */
     fun setPageSize(w: Int, h: Int) {
+        val turned = w != screenW
         screenW = w
         screenH = h
         if (!::root.isInitialized) return
         for (i in 0 until root.childCount) root.getChildAt(i).layoutParams = pageParams()
+        // 轉向後 WebView 可能留著原本的放大倍率,左右兩邊超出畫面:等重新排版後縮回整頁寬(最小倍率)
+        if (turned) {
+            handler.removeCallbacks(fitWidth)
+            handler.postDelayed(fitWidth, 400)
+            handler.postDelayed(fitWidth, 1200)   // 較慢的手機 / 網頁排版比較久
+        }
     }
+
+    private val fitWidth = Runnable { if (::webView.isInitialized && customView == null) webView.zoomBy(0.02f) }
 
     private fun pageParams() = FrameLayout.LayoutParams(screenW, screenH, android.view.Gravity.TOP or android.view.Gravity.START)
 
@@ -579,6 +588,7 @@ class WebPresentation(
     }
 
     fun release() {
+        handler.removeCallbacks(fitWidth)
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
@@ -651,5 +661,6 @@ private const val ALLOW_ZOOM =
     "(function(){var m=document.querySelector('meta[name=viewport]');if(!m)return;" +
     "var c=m.getAttribute('content')||'';" +
     "c=c.replace(/user-scalable\\s*=\\s*(no|0)/i,'user-scalable=yes')" +
-    ".replace(/maximum-scale\\s*=\\s*[0-9.]+/i,'maximum-scale=5');" +
+    ".replace(/maximum-scale\\s*=\\s*[0-9.]+/i,'maximum-scale=5')" +
+    ".replace(/minimum-scale\\s*=\\s*[0-9.]+/i,'minimum-scale=0.25');" +   // 內容比畫面寬時可以縮小看全部
     "m.setAttribute('content',c);})()"

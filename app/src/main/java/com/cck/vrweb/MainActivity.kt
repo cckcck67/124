@@ -59,10 +59,24 @@ class MainActivity : Activity(), SensorEventListener {
     companion object {
         // 畫質:網頁長邊的像素(網頁 16:9,直式時長邊在上下)。DPI 跟著解析度等比例調整,
         // 網頁排版都和 1280x720@240 相同。虛擬螢幕是長邊 x 長邊的正方形,轉向時只改網頁大小
-        val QUALITY_W = intArrayOf(1920, 2560, 3840)
-        val QUALITY_DPI = intArrayOf(360, 480, 720)
-        val QUALITY_NAMES = arrayOf("1080p", "1440p", "4K")
-        const val QUALITY_4K = 2
+        val QUALITY_W = intArrayOf(1280, 1920, 2560, 3840)
+        val QUALITY_DPI = intArrayOf(240, 360, 480, 720)
+        val QUALITY_NAMES = arrayOf("720p", "1080p", "1440p", "4K")
+        const val QUALITY_4K = 3
+        const val QUALITY_DEFAULT = 2
+        const val ECO_SCALE = 0.67f        // 省力模式:VR 繪圖解析度(長寬各乘這個)
+        const val WEB_ZOOM_MIN = 0.6f      // VR 網頁縮放範圍(1 = 整頁剛好塞滿單眼畫面)
+        const val WEB_ZOOM_MAX = 3f
+        const val WEB_ZOOM_DEFAULT = 0.8f  // 塞滿時左右兩邊落在鏡片邊緣,看不清楚也點不到
+
+        /** 讀存好的畫質;2.0.210 以前沒有 720p(prefs quality 的 0 = 1080p),要往後移一格 */
+        fun loadQuality(p: SharedPreferences): Int {
+            val q = if (p.contains("quality2")) p.getInt("quality2", QUALITY_DEFAULT) else p.getInt("quality", QUALITY_DEFAULT - 1) + 1
+            return q.coerceIn(0, QUALITY_NAMES.size - 1)
+        }
+
+        /** VR 網頁放大時左右最多能移多少;縮小(整頁都看得到)時不用移 */
+        fun maxPan(zoom: Float) = (0.5f - 0.5f / zoom).coerceAtLeast(0f)
 
         /** App 內建首頁 */
         /** 網頁瀏覽的起始頁、空中遊覽(App 內建頁面) */
@@ -139,11 +153,11 @@ class MainActivity : Activity(), SensorEventListener {
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: WebPresentation? = null
     private var displaySurface: Surface? = null
-    private var quality = 1                 // QUALITY_* 的索引,預設 1440p
-    private var srcW = QUALITY_W[1]          // 虛擬螢幕(正方形)
-    private var srcH = QUALITY_W[1]
-    private var pageW = QUALITY_W[1]         // 網頁大小(橫式 16:9 或直式 9:16)
-    private var pageH = QUALITY_W[1] * 9 / 16
+    private var quality = QUALITY_DEFAULT   // QUALITY_* 的索引,預設 1440p
+    private var srcW = QUALITY_W[QUALITY_DEFAULT]          // 虛擬螢幕(正方形)
+    private var srcH = QUALITY_W[QUALITY_DEFAULT]
+    private var pageW = QUALITY_W[QUALITY_DEFAULT]         // 網頁大小(橫式 16:9 或直式 9:16)
+    private var pageH = QUALITY_W[QUALITY_DEFAULT] * 9 / 16
 
     private var screen = SCREEN_HOME         // 目前的功能畫面
     private var pendingUrl: String? = null   // 網頁元件還沒建立時要載入的網址
@@ -209,7 +223,7 @@ class MainActivity : Activity(), SensorEventListener {
         java.io.File(filesDir, "diag.txt").delete()   // 已移除的診斷紀錄
         installCrashLog()
 
-        quality = prefs.getInt("quality", 1).coerceIn(0, QUALITY_NAMES.size - 1)
+        quality = loadQuality(prefs)
         srcW = QUALITY_W[quality]
         srcH = QUALITY_W[quality]
         renderer = VrRenderer(srcW, srcH) { st -> handler.post { attachSurface(st) } }
@@ -226,6 +240,7 @@ class MainActivity : Activity(), SensorEventListener {
             // 有變化才重畫:新影片畫面、轉頭(球面模式)、面板更新時才排重畫,靜止時不耗電
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         }
+        glView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> glView.post { updateRenderScale() } }
         renderer.onDirty = { redraw() }
         renderer.onDepth = { d -> handler.post { if (!d.isNaN()) autoIpdTarget = d } }
         setMode(prefs.getInt("mode", VrRenderer.MODE_2D).coerceIn(0, VrMenu.MODE_NAMES.size - 1))
@@ -603,8 +618,14 @@ class MainActivity : Activity(), SensorEventListener {
             if (open) rows()
         }
 
-        section("VR 與畫面", "畫質、VR 檢測、依影片自動調整") {
+        section("VR 與畫面", "畫質、省力模式、VR 檢測、依影片自動調整") {
             child("畫質", QUALITY_NAMES[quality], "越高越清楚,但越耗電、越燙") { chooseQuality() }
+            child("省力模式", if (prefs.getBoolean("eco", false)) "開" else "關",
+                "VR 畫面會跳、不順時打開:畫面稍微模糊,手機比較不吃力") {
+                prefs.edit().putBoolean("eco", !prefs.getBoolean("eco", false)).apply()
+                updateRenderScale()
+                showSettings()
+            }
             child("VR 檢測", if (prefs.getBoolean("calibrated", false)) "已完成" else "尚未檢測",
                 "左右間距、鏡片、空隙、畫面大小;點一下重新檢測") { startCalibration() }
             child("依影片自動調整", if (prefs.getBoolean("autoAdjust", true)) "開" else "關",
@@ -1183,6 +1204,24 @@ class MainActivity : Activity(), SensorEventListener {
         redraw()
     }
 
+    /**
+     * 省力模式:VR 中用較低的解析度畫,再由系統放大到整個螢幕(處理器較慢的手機才不會跳幀)。
+     * 比例跟著畫面元件目前的寬高,轉向時重算;2D 瀏覽網頁維持原本解析度(字才清楚)
+     */
+    private var ecoW = 0
+    private var ecoH = 0
+
+    private fun updateRenderScale() {
+        val eco = vrMode && prefs.getBoolean("eco", false) && glView.width > 0 && glView.height > 0
+        val w = if (eco) (glView.width * ECO_SCALE).toInt() else 0
+        val h = if (eco) (glView.height * ECO_SCALE).toInt() else 0
+        if (w == ecoW && h == ecoH) return
+        ecoW = w
+        ecoH = h
+        if (eco) glView.holder.setFixedSize(w, h) else glView.holder.setSizeFromLayout()
+        redraw()
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         if (pendingVr && newConfig.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
@@ -1196,7 +1235,7 @@ class MainActivity : Activity(), SensorEventListener {
     /** 網址列「畫質」:選好後重新載入目前網頁(回到原本的播放位置) */
     private fun chooseQuality() {
         hideKeyboard()
-        val names = arrayOf("1080p", "1440p(預設)", "4K")
+        val names = arrayOf("720p(最順,手機較慢時用)", "1080p", "1440p(預設)", "4K")
         val dlg = AlertDialog.Builder(this)
             .setTitle("畫質(越高越清楚,但越耗電)")
             .setSingleChoiceItems(names, quality) { d, i ->
@@ -1459,6 +1498,7 @@ class MainActivity : Activity(), SensorEventListener {
         renderer.clarity = 0f
         renderer.nearGuard = 0f     // 只有 VR180 / 魚眼有近景保護
         for (st in currentSettings()) st.apply(settingValue(st))
+        if (webCursor) renderer.zoom = webZoom   // 正在用紅點操作網頁:大小以網頁的縮放為準
         redraw()
     }
 
@@ -2051,7 +2091,7 @@ class MainActivity : Activity(), SensorEventListener {
     private fun setQuality(q: Int) {
         if (q == quality) return
         quality = q
-        prefs.edit().putInt("quality", q).apply()
+        prefs.edit().putInt("quality2", q).apply()
         srcW = QUALITY_W[q]
         srcH = QUALITY_W[q]
         updatePageSize()
@@ -2264,6 +2304,7 @@ class MainActivity : Activity(), SensorEventListener {
         requestedOrientation = if (on) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
                                else ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         updatePageSize()
+        updateRenderScale()
         updateTopBar()
         menu.buttons = when (screen) {
             SCREEN_FLIGHT -> VrMenu.FLIGHT_BUTTONS
@@ -2971,14 +3012,14 @@ class MainActivity : Activity(), SensorEventListener {
     private var webRefDown = 0f
     private var lastScrollAt = 0L
 
-    private var webZoom = 1f        // VR 網頁的放大倍率(1 = 整頁剛好放進畫面)
+    private var webZoom = 1f        // VR 網頁的放大倍率(1 = 整頁剛好塞滿單眼畫面;記在 prefs webZoom)
     private var edgeSince = 0L      // 紅點停在邊緣多久了(停一下才開始捲動,避免一靠近就動)
 
     private fun startWebCursor() {
         webCursor = true
         modeDoneKey = null   // 回到影片時重新套用那部影片的模式
         tryKey = null
-        webZoom = 1f
+        webZoom = prefs.getFloat("webZoom", WEB_ZOOM_DEFAULT).coerceIn(WEB_ZOOM_MIN, WEB_ZOOM_MAX)
         renderer.zoom = webZoom
         renderer.panX = 0f
         webRefAz = 0f      // 紅點中心 = 正前方(從面板低頭選的時候,頭抬回來紅點就在中間)
@@ -3148,6 +3189,16 @@ class MainActivity : Activity(), SensorEventListener {
     private var topHoldSince = 0L      // 網頁在最上面、紅點停在上緣從什麼時候開始
     private var webBarArmed = true     // 工具列收起後,紅點要先離開上緣才能再叫出
 
+    /** VR 網頁放大 / 縮小一段,並記住(下次進網頁、重開 App 都用這個大小) */
+    private fun zoomWeb(bigger: Boolean) {
+        webZoom = (if (bigger) webZoom * 1.15f else webZoom / 1.15f).coerceIn(WEB_ZOOM_MIN, WEB_ZOOM_MAX)
+        prefs.edit().putFloat("webZoom", webZoom).apply()
+        renderer.zoom = webZoom
+        val m = maxPan(webZoom)
+        renderer.panX = renderer.panX.coerceIn(-m, m)
+        redraw()
+    }
+
     private fun stopWebCursor() {
         if (!webCursor) return
         webCursor = false
@@ -3197,7 +3248,7 @@ class MainActivity : Activity(), SensorEventListener {
                 val px = (pageH * 0.012f).toInt().coerceAtLeast(4)
                 presentation?.scrollBy(if (cy < WEB_EDGE) -px else px)
             } else {
-                val maxPan = 0.5f - 0.5f / webZoom
+                val maxPan = maxPan(webZoom)
                 renderer.panX = (renderer.panX + (if (cx > 0.5f) 0.008f else -0.008f)).coerceIn(-maxPan, maxPan)
             }
         }
@@ -3260,11 +3311,7 @@ class MainActivity : Activity(), SensorEventListener {
             // 紅點在右邊緣拍兩下 = 放大網頁,左邊緣 = 縮小。
             // 只在紅點貼到最邊(WEB_ZOOM_EDGE)、而且不在最下面 20% 時:影片右下角的全螢幕按鈕要點得到
             if ((cx > 1f - WEB_ZOOM_EDGE || cx < WEB_ZOOM_EDGE) && pos[1] < WEB_ZOOM_MAX_Y) {
-                webZoom = (if (cx > 0.5f) webZoom * 1.25f else webZoom / 1.25f).coerceIn(1f, 3f)
-                renderer.zoom = webZoom
-                val maxPan = 0.5f - 0.5f / webZoom
-                renderer.panX = renderer.panX.coerceIn(-maxPan, maxPan)
-                redraw()
+                zoomWeb(cx > 0.5f)
                 return
             }
             // 網頁:在紅點的位置點一下
@@ -3419,6 +3466,8 @@ class MainActivity : Activity(), SensorEventListener {
                 if (!p.handleBack()) showMessage("沒有上一頁", "", 1500)
                 return
             }
+            VrMenu.BTN_BAR_SMALLER -> zoomWeb(false)   // 工具列留著,可以連續按
+            VrMenu.BTN_BAR_BIGGER -> zoomWeb(true)
             VrMenu.BTN_BAR_EXIT -> { setMenu(false); setVr(false); return }
             VrMenu.BTN_BAR_CLOSE -> { setMenu(false); return }
             VrMenu.BAR -> {

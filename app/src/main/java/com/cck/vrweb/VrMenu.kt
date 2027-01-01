@@ -84,6 +84,8 @@ class VrMenu {
         const val FAV = 400              // 我的最愛第 i 個(這一組內)= FAV + i
         const val FAV_PER_PAGE = 10      // 一組 10 個 + 「更多」+「返回」= 3 排 × 4 格
         const val BTN_SET_PAGE = 32      // VR 設定頁:下一頁(項目超過 8 個時,固定兩欄、分頁)
+        const val BTN_BAR_SMALLER = 33   // VR 網頁工具列:網頁縮小
+        const val BTN_BAR_BIGGER = 34    //               網頁放大
         // 「飛快－ / 飛快＋ / 飛低 / 飛高」字太像(介面健檢 A4)→ 改成「飛慢 / 飛快 / 飛低 / 飛高」,圖示也不同
         private val LABELS = arrayOf("坐姿", "音量－", "音量＋", "快進10秒", "模式", "置中", "設定",
             "暫停", "重飛", "換角度", "降落", "飛慢", "飛快", "飛低", "飛高",
@@ -220,7 +222,7 @@ class VrMenu {
             val i = ((px - ROW_L) / ((ROW_R - ROW_L) / 3f)).toInt()
             return when (i) { 0 -> BTN_END_REPLAY; 1 -> BTN_END_WEB; 2 -> BTN_END_EXIT; else -> NONE }
         }
-        if (webBar) {   // 工具列:五個大按鈕
+        if (webBar) {   // 工具列:一排大按鈕
             val i = ((px - ROW_L) / ((ROW_R - ROW_L) / BAR_IDS.size)).toInt()
             return if (i in BAR_IDS.indices) BAR_IDS[i] else NONE
         }
@@ -357,12 +359,12 @@ class VrMenu {
         }
     }
 
-    private val BAR_IDS = intArrayOf(BTN_BAR_FAV, BTN_BAR_RELOAD, BTN_BAR_BACK, BTN_BAR_EXIT, BTN_BAR_CLOSE)
+    private val BAR_IDS = intArrayOf(BTN_BAR_FAV, BTN_BAR_RELOAD, BTN_BAR_BACK, BTN_BAR_SMALLER, BTN_BAR_BIGGER, BTN_BAR_EXIT, BTN_BAR_CLOSE)
 
     /** VR 網頁工具列:我的最愛 / 重新整理 / 上一頁 / 離開VR / 收起 */
     private fun drawWebBar(c: Canvas) {
-        val icons = arrayOf("star", "replay", "back", "exit", null)
-        val names = arrayOf("我的最愛", "重新整理", "上一頁", "離開VR", "收起")
+        val icons = arrayOf("star", "replay", "back", null, "plus", "exit", null)
+        val names = arrayOf("我的最愛", "重新整理", "上一頁", "縮小", "放大", "離開VR", "收起")
         val w = (ROW_R - ROW_L) / BAR_IDS.size
         for (i in BAR_IDS.indices) {
             val l = ROW_L + i * w + 10
@@ -371,7 +373,7 @@ class VrMenu {
             val cx = (l + r) / 2
             val icon = icons[i]
             if (icon != null) hp.icon(c, icon, cx, H / 2f - 40f, 110f, weight = 4f)
-            else hp.glowText(c, "▲", cx, H / 2f - 10f, 80f, maxW = r - l - 20)
+            else hp.glowText(c, if (BAR_IDS[i] == BTN_BAR_SMALLER) "－" else "▲", cx, H / 2f - 10f, 80f, maxW = r - l - 20)
             hp.glowText(c, names[i], cx, H - 72f, 40f, maxW = r - l - 16)
         }
     }
